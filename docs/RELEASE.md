@@ -4,7 +4,7 @@
 
 ## Сборка и упаковка
 
-Релиз собирается на Windows x64 с CPython 3.14.10 и Tkinter. Запустите `build_windows.bat` или установите `requirements-build.lock` и выполните `python -m PyInstaller --noconfirm --clean JetVideo.spec`. Для FFmpeg используйте [инструкцию сборки из соответствующих исходников](../build_tools/ffmpeg/README.md).
+Переносимые сборки собираются на Windows x64 с CPython 3.14.10 и Tkinter. Запустите `build_windows.bat` или установите `requirements-build.lock` и выполните `python -m PyInstaller --noconfirm --clean JetVideo.spec`. Для FFmpeg используйте [инструкцию сборки из соответствующих исходников](../build_tools/ffmpeg/README.md).
 
 ```powershell
 python package_release.py --ffmpeg-directory 'path/to/tools' --ffmpeg-source 'path/to/ffmpeg-source.zip' --whisper-directory 'path/to/whisper' --dependency-sources 'path/to/dependency-sources.zip'
@@ -28,14 +28,17 @@ python package_release.py --ffmpeg-directory 'path/to/tools' --ffmpeg-source 'pa
 
 - `JetVideo-1.1.2-Windows-x64.zip` с лёгкой сборкой и Whisper Base.
 - `JetVideo-1.1.2-Windows-x64-Full.7z.001` и `.002` с полной сборкой и моделями Base, Small и Large v3.
-- `JetVideo-1.1.2-source.zip` с исходниками приложения и скриптами сборки.
+- [JetVideo-Setup.exe](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-Setup.exe) с Whisper Base и необязательной загрузкой Whisper Large v3 и Qwen3.5-2B во время установки.
+- `JetVideo-1.1.2-source.zip` с исходниками переносимых сборок и скриптами сборки.
+- [JetVideo-1.1.2-Installer-source.zip](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Installer-source.zip) с исходниками установленной версии и инструкцией `BUILDING-INSTALLER.md`.
 - `FFmpeg-JetVideo-v1.1.2-source.zip` с соответствующими исходниками FFmpeg и сборочными материалами.
 - `JetVideo-1.1.2-dependency-sources.zip` с исходниками зависимостей, включая Whisper и инструкции по его сборке.
 - `SHA256SUMS.txt` с контрольными суммами лёгкого ZIP и архивов исходников.
 - `SHA256SUMS-Full.txt` с контрольными суммами томов полной сборки.
+- [SHA256SUMS-Installer.txt](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/SHA256SUMS-Installer.txt) с контрольными суммами Setup и его архива исходников.
 - [Описание выпуска](RELEASE_NOTES.md).
 
-Пользователь скачивает либо лёгкий ZIP, либо оба тома полной сборки. Исходные архивы предоставляются отдельно. Для публикации репозитория берём только содержимое исходного ZIP. Рабочие файлы пользователей хранятся локально.
+Для лёгкой переносимой версии нужен один ZIP. Для полной версии нужны оба тома 7z. Для обычной установки достаточно файла Setup. Исходники каждого варианта доступны в составе релиза. Рабочие файлы пользователей хранятся локально.
 
 ## Проверка
 

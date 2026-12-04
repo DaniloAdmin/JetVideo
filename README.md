@@ -4,10 +4,13 @@
 
 **JetVideo splits long videos into numbered clips, adds timed banners, and generates Russian or Ukrainian subtitles offline.** Send finished clips to a TikTok publishing queue through Buffer and Cloudflare R2.
 
-- **Lightweight edition (219 MiB).** Includes Whisper Base for offline subtitles. Extract the ZIP and open `JetVideo.exe`. [Download the Windows x64 ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64.zip)
-- **Full edition.** Includes Whisper Base, Small and unquantized Large v3 for offline subtitles. Save both volumes to the same folder, open `.001` in 7-Zip, extract the archive, and run `JetVideo.exe`. [Part 1](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64-Full.7z.001) · [Part 2](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64-Full.7z.002) · [7-Zip](https://www.7-zip.org/)
+## Download JetVideo 1.1.2 for Windows
 
-Both editions include FFmpeg, FFprobe and the Silero speech filter and run on 64-bit Windows 10 or 11. The editor and its illustrated help are available in English, Ukrainian and Russian. [Release notes, checksums and source archives](https://github.com/DaniloAdmin/JetVideo/releases/tag/v1.1.2)
+- **Lightweight portable ZIP (219 MiB).** Includes Whisper Base for offline subtitles. Extract the ZIP and open `JetVideo.exe`. [Download the Windows x64 ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64.zip)
+- **Full portable 7z.** Includes Whisper Base, Small and unquantized Large v3 for offline subtitles. Save both volumes to the same folder, open `.001` in 7-Zip, extract the archive, and run `JetVideo.exe`. [Part 1](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64-Full.7z.001) · [Part 2](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64-Full.7z.002) · [7-Zip](https://www.7-zip.org/)
+- **Windows installer (208 MiB).** Run Setup, choose an installation folder and use the included Whisper Base for subtitles. During setup you can also download Whisper Large v3 for subtitles (about 3.1 GB) and Qwen3.5-2B for the local assistant (about 1.3 GB). [Download JetVideo-Setup.exe](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-Setup.exe)
+
+All three options support 64-bit Windows 10 and 11 and include FFmpeg, FFprobe and the Silero speech filter. The editor and its illustrated help are available in English, Ukrainian and Russian. [Release notes, checksums and source archives](https://github.com/DaniloAdmin/JetVideo/releases/tag/v1.1.2)
 
 ## What's new in 1.1.2
 
@@ -33,7 +36,7 @@ Click the **globe** in the top right to switch languages. JetVideo remembers you
 
 1. Open **JetVideo.exe** and add a video in **Video Editor**.
 2. Open **Publishing** to set up posting. Select **Yes** to create a workspace under `JetVideo Data`, or **No** to choose a different workspace.
-3. Keep `JetVideo.portable` and `tools` beside the EXE so it finds its tools and stores this copy's settings separately.
+3. Keep `tools` beside the EXE. The archives use `JetVideo.portable` and Setup adds `JetVideo.installed`. Keep the marker that came with your copy beside the EXE.
 4. To use your own folders for a publishing profile, open **Publishing** → **Schedule** → **ready / scheduled / posted folders**. Give each profile its own folders. Changing a path leaves existing videos in their current location.
 
 ## Split videos
@@ -179,9 +182,9 @@ Go to **Sync** → **Check all accounts** to compare saved posts with Buffer. Re
 
 ## Data, logs and updates
 
-The portable ZIP keeps its settings in `JetVideo Data` beside the EXE, with `data` as the default workspace. Processing and publishing have separate logs. Builds without the portable marker use `%LOCALAPPDATA%\JetVideo Modern` and `%APPDATA%\JetVideo Modern Editor`.
+The archives and installer keep settings in `JetVideo Data` beside the EXE, with `data` as the default workspace. Processing and publishing have separate logs.
 
-To update, stop WATCH, close JetVideo and back up your workspace and editor preferences. Extract the entire new ZIP with its `tools` folder. To reuse an existing workspace, choose it when opening **Publishing** for the first time or use **Activity log → Connect folder**. **Move to another drive** copies the workspace and keeps the original folder.
+To update, stop WATCH, close JetVideo and back up your workspace and editor preferences. Run the new Setup for an installed copy or extract the complete new archive, including `tools`, for a portable copy. To reuse an existing workspace, choose it when opening **Publishing** for the first time or use **Activity log → Connect folder**. **Move to another drive** copies the workspace and keeps the original folder.
 
 ## Troubleshooting
 
@@ -205,6 +208,6 @@ To update, stop WATCH, close JetVideo and back up your workspace and editor pref
 
 ## Development and license
 
-The release uses CPython 3.14.10 x64 with Tkinter. `requirements-build.lock` contains the build dependencies. Run `python -m pytest -q` for tests or `build_windows.bat` to build the EXE and run its smoke test.
+The portable editions use CPython 3.14.10 x64 with Tkinter. [Installer source and build instructions](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Installer-source.zip). `requirements-build.lock` contains the build dependencies. Run `python -m pytest -q` for tests or `build_windows.bat` to build the EXE and run its smoke test.
 
 JetVideo 1.1.2 corresponds to the `v1.1.2` tag. Copyright © 2026 axegaoo. The JetVideo code is licensed under the GNU GPL, version 3 only (`GPL-3.0-only`). Keep the applicable notices when redistributing copies and make corresponding source available as required when distributing binaries. [License](LICENSE) · [Copyright](COPYRIGHT.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
