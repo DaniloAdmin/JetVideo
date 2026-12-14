@@ -34,6 +34,10 @@ class MediaInfo:
     has_audio: bool
     codec: str = ''
     can_remux_mp4: bool = False
+    video_offset: float = 0
+    video_duration: float | None = None
+    cuda_decode_candidate: bool = False
+    can_copy_aac: bool = False
 
 
 def run_capture(args: list[str]) -> subprocess.CompletedProcess:
@@ -90,7 +94,23 @@ def probe_media(ffprobe: str, path: str) -> MediaInfo:
         and not any(side.get('side_data_type') == 'Display Matrix' for side in v.get('side_data_list', []))
         and (audio is None or (audio.get('codec_name') == 'aac' and audio.get('start_time') == '0.000000'))
     )
-    return MediaInfo(duration, width, height, fps, audio is not None, codec, can_remux_mp4)
+    try:
+        video_offset = max(0, float(v.get('start_time', 0)) - float(container.get('start_time', 0)))
+    except (TypeError, ValueError):
+        video_offset = 0
+    video_duration = float(v['duration']) if v.get('duration') else None
+    cuda_decode_candidate = (
+        codec in ('h264', 'hevc', 'vp9', 'av1') and v.get('pix_fmt') == 'yuv420p'
+        and width > 0 and height > 0 and width % 2 == height % 2 == 0
+        and not v.get('disposition', {}).get('attached_pic')
+        and not any(side.get('side_data_type') == 'Display Matrix' for side in v.get('side_data_list', []))
+    )
+    # Keep the existing timestamp reset and AAC encoding for offset tracks.
+    can_copy_aac = bool(audio and 'mp4' in container.get('format_name', '').split(',')
+                        and audio.get('codec_name') == 'aac' and audio.get('profile') == 'LC'
+                        and audio.get('start_time') == container.get('start_time') == '0.000000')
+    return MediaInfo(duration, width, height, fps, audio is not None, codec, can_remux_mp4,
+                     video_offset, video_duration, cuda_decode_candidate, can_copy_aac)
 
 
 def parse_time(value: str) -> float:

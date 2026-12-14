@@ -1,52 +1,23 @@
-JetVideo 1.1.2 has three download options for 64-bit Windows 10 and 11. All include FFmpeg, FFprobe and the Silero speech filter.
+## Download JetVideo 1.2.0 for Windows 10 and 11 (64-bit)
 
-## Windows installer
+- **[Windows installer](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.2.0/JetVideo-Setup.exe)**. Choose a writable folder. Select Qwen3.5-2B for local assistance, Whisper Large v3 for speech recognition or NVIDIA CUDA for faster transcription. Optional downloads require internet access.
+- **[Lightweight ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.2.0/JetVideo-1.2.0-Windows-x64.zip)**. Extract the entire archive and run JetVideo.exe. Includes Whisper Base.
+- **Full portable 7z**. Save [part 1](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.2.0/JetVideo-1.2.0-Windows-x64-Full.7z.001) and [part 2](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.2.0/JetVideo-1.2.0-Windows-x64-Full.7z.002) together. Open .001 in 7-Zip, extract the archive and run JetVideo.exe. Includes Whisper Base, Small and Large v3.
 
-**[Download JetVideo-Setup.exe for Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-Setup.exe)** (208 MiB)
+All editions include FFmpeg, FFprobe and Silero. Before upgrading, close JetVideo and back up JetVideo Data and any external workspaces. [Release notes, source and checksums](https://github.com/DaniloAdmin/JetVideo/releases/tag/v1.2.0)
 
-Run Setup and choose an installation folder. Whisper Base is included for offline subtitles. During setup you can also download Whisper Large v3 for subtitles (about 3.1 GB) and Qwen3.5-2B for the local assistant (about 1.3 GB).
+## What's new in 1.2.0
 
-[Installer source and build instructions](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Installer-source.zip) · [Installer SHA-256 checksums](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/SHA256SUMS-Installer.txt)
+- Per-account activity log with optional caption, hashtag and time approval before sending to Buffer.
+- Season folder processing with playback and review of uncertain matches.
+- Interrupted task recovery, faster transcription and improved word timing after pauses.
 
-## Lightweight portable ZIP
+## Upgrading
 
-The 219 MiB ZIP includes Whisper Base for offline subtitles. Extract the ZIP and open `JetVideo.exe`. [Download the Windows x64 ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64.zip)
+Keep your previous installation and its data backup until you have verified the new copy. Install over the same directory or extract the portable version into a fresh folder. Keep the installed or portable marker beside JetVideo.exe. Check your selected workspace and WATCH settings before enabling automatic publishing. Windows protects saved service keys for the current user. Moving to another computer may require re-entering them.
 
-## Full portable 7z
+The installer downloads selected components separately. CUDA accelerates Whisper transcription. NVIDIA video export requires a separate FFmpeg build with NVENC. Previously edited subtitle drafts are preserved. To apply the new word timing, transcribe the source again after saving any edits as SRT.
 
-The full edition includes Whisper Base, Small and unquantized Large v3 for offline subtitles.
+Publishing requires a connected TikTok channel in Buffer and a configured Cloudflare R2 bucket. Third-party services have their own terms. Direct TikTok access is experimental and requires separate configuration.
 
-1. Save both parts to the same folder. [Part 1 (.001)](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64-Full.7z.001) · [Part 2 (.002)](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64-Full.7z.002)
-2. Open the `.001` file in 7-Zip and extract the archive. [7-Zip](https://www.7-zip.org/)
-3. Open `JetVideo.exe` in the extracted folder. The model selector appears in the subtitle settings.
-
-[SHA-256 checksums for both parts](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/SHA256SUMS-Full.txt)
-
-## What JetVideo does
-
-JetVideo splits long videos into numbered clips, adds timed banners, and schedules TikTok posts through Buffer and Cloudflare R2. Editing and subtitles run locally. To publish, connect your TikTok channel in Buffer and enter the Buffer and R2 settings under **Publishing → Connections**.
-
-## What's new
-
-- **Subtitle editing.** Add phrases with their own timing, delete phrases, move them between adjacent time slots, and check Russian or Ukrainian spelling. Automatic subtitles keep each completed phrase on screen briefly so it is easier to read.
-- **Optional music check.** Open **Publishing → Dashboard → More actions → Check music** to scan the ready folder through ACRCloud. When enabled for WATCH, a match or incomplete scan stops the batch before submission. The activity log shows track names and available timecodes.
-- **Setup help.** The music check's **Help** button opens step-by-step ACRCloud setup instructions inside JetVideo.
-
-[English guide](https://github.com/DaniloAdmin/JetVideo/blob/main/README.md) · [Українська](https://github.com/DaniloAdmin/JetVideo/blob/main/README.uk.md) · [Русский](https://github.com/DaniloAdmin/JetVideo/blob/main/README.ru.md)
-
-## License and sources
-
-JetVideo is distributed under GNU GPLv3. Copyright © 2026 axegaoo. All three options include component licenses. The two portable editions share a JetVideo executable and source archive. The installer has its own JetVideo source archive and build instructions.
-
-| Asset | Contents |
-| --- | --- |
-| `JetVideo-1.1.2-Windows-x64.zip` | Lightweight Windows edition with Whisper Base |
-| `JetVideo-1.1.2-Windows-x64-Full.7z.001` and `.002` | Full Windows edition with Whisper Base, Small and Large v3 |
-| `JetVideo-Setup.exe` | Windows installer with Whisper Base and optional model downloads |
-| `JetVideo-1.1.2-source.zip` | JetVideo source and build scripts for the portable editions |
-| `JetVideo-1.1.2-Installer-source.zip` | JetVideo source and build instructions for the installer |
-| `FFmpeg-JetVideo-v1.1.2-source.zip` | Corresponding FFmpeg source, build script, configuration, and hashes |
-| `JetVideo-1.1.2-dependency-sources.zip` | Dependency sources, including Whisper and build instructions |
-| `SHA256SUMS.txt` | SHA-256 checksums for the lightweight ZIP and source archives |
-| `SHA256SUMS-Full.txt` | SHA-256 checksums for the full archive volumes |
-| `SHA256SUMS-Installer.txt` | SHA-256 checksums for the installer and its source archive |
+The source ZIP covers all three editions. FFmpeg and dependency sources are separate downloads. Verify each downloaded file with SHA256SUMS.txt. JetVideo is distributed under GPL-3.0-only.

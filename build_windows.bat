@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 where py >nul 2>&1
-if errorlevel 1 (set "JETVIDEO_PY=python") else (set "JETVIDEO_PY=py -3.14")
+if errorlevel 1 (set "JETVIDEO_PY=python") else (set "JETVIDEO_PY=py -3.12")
 if not exist ".venv\Scripts\python.exe" (
   %JETVIDEO_PY% -m venv .venv
   if errorlevel 1 exit /b 1

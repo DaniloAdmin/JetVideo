@@ -8,6 +8,13 @@ The screenshots use a bucket named **example**. Use your own bucket name.
 
 In JetVideo help, click a screenshot or its caption. To read small text, click **100%** or **+**, or hold **Ctrl** and scroll. Drag the enlarged screenshot to move around it. Click **Fit** to see the whole screenshot again.
 
+<a name="r2-billing"></a>
+## Activate R2 and add a payment method
+
+Open [dash.cloudflare.com](https://dash.cloudflare.com/) → **Storage & databases → R2 Object Storage → Overview**. If R2 is inactive, add the R2 subscription to your account. Add a payment card or another supported payment method in the Cloudflare dashboard and confirm the subscription. If a suitable payment method is already on file, you can use it.
+
+The monthly **Standard** free allowance includes 10 GB-month of storage, 1 million Class A operations, and 10 million Class B operations. Usage above the limits is billed. After activation you can create a bucket and S3 credentials. JetVideo does not take payment details. [R2 pricing](https://developers.cloudflare.com/r2/pricing/#free-tier) · [Cloudflare payment methods](https://developers.cloudflare.com/billing/get-started/create-billing-profile/)
+
 <a name="r2-bucket"></a>
 ## 1. Create a bucket
 
@@ -61,6 +68,7 @@ Copy the secret key before closing the page. Cloudflare only shows it once. JetV
 
 Anyone with an object link can access the file. Keep this bucket for videos you intend to publish and leave the media accessible until the post goes out. [Cloudflare public access](https://developers.cloudflare.com/r2/buckets/public-buckets/) · [Buffer media requirements](https://developers.buffer.com/guides/hosting-media.html)
 
+<a name="r2-fields"></a>
 ## 4. Fill in Connections in JetVideo
 
 Open **Publishing** → **Connections**. Paste the actual values, without surrounding spaces or quotes.
@@ -76,6 +84,7 @@ Open **Publishing** → **Connections**. Paste the actual values, without surrou
 
 JetVideo uploads through **R2 Endpoint**. Buffer retrieves the file through **R2 Public URL**. Copy the two addresses from their respective sections in Cloudflare. [Buffer API key instructions](https://developers.buffer.com/guides/authentication.html)
 
+<a name="r2-check"></a>
 ## 5. Test the connection
 
 1. Click **Save connections**. Make sure your TikTok channel is already connected in Buffer.

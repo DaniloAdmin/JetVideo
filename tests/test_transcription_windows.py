@@ -111,7 +111,7 @@ def test_recognizer_uses_matching_large_alignment_preset_and_does_not_read_stale
 
     def process(args, directory, cancel, progress):
         assert args[args.index('-dtw') + 1] == 'large.v3'
-        assert '-pp' in args
+        assert '-pp' in args and '-nfa' in args
         assert not previous.exists()
         previous.write_text('{"result":{"language":"uk"},"transcription":[]}', encoding='utf-8')
         return True
@@ -165,6 +165,28 @@ def test_vad_missing_word_offsets_are_distributed_only_over_real_speech(tmp_path
     assert cues[1].start == 474_000
 
 
+def test_vad_alignment_keeps_first_word_with_the_spoken_phrase(tmp_path):
+    log = tmp_path / 'process.log'
+    log.write_bytes(
+        b'whisper_vad: vad_segment_info: orig_start: 9.00, orig_end: 13.00, vad_start: 0.00, vad_end: 4.00\n'
+        b'whisper_vad: vad_segment_info: orig_start: 17.00, orig_end: 19.00, vad_start: 4.20, vad_end: 6.20\n')
+    document = {'transcription': [{
+        'offsets': {'from': 12800, 'to': 18700}, 'text': 'Преклонитесь человечешки!',
+        'tokens': [
+            {'text': ' Пре', 'offsets': {'from': 3600, 'to': 3800}, 't_dtw': 418},
+            {'text': 'клонитесь', 'offsets': {'from': 3800, 'to': 4280}, 't_dtw': 462},
+            {'text': ' человечешки', 'offsets': {'from': 4280, 'to': 5450}, 't_dtw': 481},
+            {'text': '!', 'offsets': {'from': 5450, 'to': 5550}, 't_dtw': 567},
+        ],
+    }]}
+    words = subtitles._vad_cues(document, log)
+    cues = list(subtitles._joined_phrases(subtitles._chunk_words(words, 0, 25_000)))
+    assert len(cues) == 1
+    assert cues[0].text == 'Преклонитесь человечешки!'
+    assert cues[0].word_starts == (17_000, 17_610)
+    assert cues[0].end == 18_470
+
+
 @pytest.mark.skipif(not shutil.which('ffmpeg'), reason='FFmpeg integration test')
 def test_extracted_chunk_preserves_delayed_audio_track_alignment(tmp_path):
     ffmpeg = shutil.which('ffmpeg')
@@ -182,3 +204,100 @@ def test_extracted_chunk_preserves_delayed_audio_track_alignment(tmp_path):
         first_signal_ms = 1000 * first_signal / audio.getframerate()
     assert elapsed == 2000
     assert abs(first_signal_ms - 500) < 25
+
+
+def test_transcription_resumes_completed_windows_and_preserves_seam(monkeypatch, tmp_path):
+    monkeypatch.setattr(subtitles, '_TRANSCRIPTION_CHUNK_MS', 10_000)
+    monkeypatch.setattr(subtitles, '_TRANSCRIPTION_OVERLAP_MS', 1000)
+    ffmpeg, source, whisper, model = (tmp_path / name for name in ('ffmpeg.exe', 'video.mp4', 'whisper.exe', 'model.bin'))
+    for path in (ffmpeg, source, whisper, model):
+        path.write_bytes(b'fixture')
+    checkpoint = tmp_path / 'recovery' / 'speech.json'
+    extracted = []
+    progress = []
+    languages = []
+    cues_by_start = {
+        0: ([Cue(9_200, 10_500, 'Он очень чётко', (9200, 9700, 10_170))], 'ru'),
+        9000: ([Cue(250, 2700, 'Он очень чётко произнёс фразу.', (250, 630, 1150, 1850, 2400))], 'uk'),
+        19_000: ([Cue(3000, 4300, 'Последняя реплика.')], 'ru'),
+    }
+
+    def extract(ffmpeg, source, directory, cancel, start, end):
+        extracted.append(start)
+        return end - start
+
+    def interrupted(*args):
+        if extracted[-1] == 19_000:
+            raise RuntimeError('interrupted after two windows')
+        return cues_by_start[extracted[-1]]
+
+    def recognize(*args):
+        return cues_by_start[extracted[-1]]
+
+    def run():
+        return transcribe(ffmpeg, source, whisper, model, 'auto', threading.Event(), progress.append,
+                          duration=30, on_language=languages.append, checkpoint=checkpoint)
+
+    monkeypatch.setattr(subtitles, '_extract_transcription_audio', extract)
+    monkeypatch.setattr(subtitles, '_recognize_audio', interrupted)
+    with pytest.raises(RuntimeError, match='interrupted after two windows'):
+        run()
+    assert extracted == [0, 9000, 19_000]
+
+    extracted.clear()
+    progress.clear()
+    languages.clear()
+    monkeypatch.setattr(subtitles, '_recognize_audio', recognize)
+    resumed = run()
+    assert extracted == [19_000]
+    assert progress[0] == 'Распознавание продолжено с 66% (2/3)'
+    assert languages == ['ru']
+
+    checkpoint.unlink()
+    extracted.clear()
+    clean = run()
+    assert extracted == [0, 9000, 19_000]
+    assert resumed == clean
+    assert [cue.text for cue in resumed] == ['Он очень чётко произнёс фразу.', 'Последняя реплика.']
+
+
+@pytest.mark.parametrize('modified', ['source', 'model', 'language', 'vad', 'invalid'])
+def test_transcription_rejects_checkpoint_for_different_job(monkeypatch, tmp_path, modified):
+    monkeypatch.setattr(subtitles, '_TRANSCRIPTION_CHUNK_MS', 10_000)
+    ffmpeg, source, whisper, model, vad = (
+        tmp_path / name for name in ('ffmpeg.exe', 'video.mp4', 'whisper.exe', 'model.bin', 'vad.bin')
+    )
+    for path in (ffmpeg, source, whisper, model, vad):
+        path.write_bytes(b'fixture')
+    checkpoint = tmp_path / 'speech.json'
+    extracted = []
+    cancel = threading.Event()
+
+    def extract(ffmpeg, source, directory, cancel, start, end):
+        extracted.append(start)
+        return end - start
+
+    def recognize(*args):
+        return [Cue(5000, 6000, 'Пример текста.')], 'ru'
+
+    def notify(status):
+        if status.startswith('Распознавание речи: 33%'):
+            cancel.set()
+
+    monkeypatch.setattr(subtitles, '_extract_transcription_audio', extract)
+    monkeypatch.setattr(subtitles, '_recognize_audio', recognize)
+    assert transcribe(ffmpeg, source, whisper, model, 'ru', cancel, notify,
+                      duration=30, checkpoint=checkpoint) is None
+    assert extracted == [0]
+
+    if modified in ('source', 'model'):
+        {'source': source, 'model': model}[modified].write_bytes(b'new fixture')
+    if modified == 'invalid':
+        checkpoint.write_bytes(b'{"completed":')
+    cancel.clear()
+    extracted.clear()
+    result = transcribe(ffmpeg, source, whisper, model, 'uk' if modified == 'language' else 'ru',
+                        cancel, lambda *_: None, duration=30,
+                        vad_model=vad if modified == 'vad' else None, checkpoint=checkpoint)
+    assert result
+    assert extracted[0] == 0

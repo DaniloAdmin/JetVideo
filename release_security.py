@@ -6,10 +6,18 @@ import subprocess
 import sys
 
 PRIVATE = {'.env', 'config.json', 'state.json', 'profiles.json', 'preferences.json',
-           'insights_cache.json', 'sync_options.json', 'sync_report.json'}
+           'draft.json', 'subtitle-nvenc.txt', 'editor.json', 'split-recovery.json',
+           'queue_preview.json', 'background.json', 'watch-session.json',
+           'insights_cache.json', 'sync_options.json', 'sync_report.json', 'tiktok-preview.json',
+           'publication-review.sqlite3', 'publication-review.sqlite3-journal',
+           'publication-review.sqlite3-wal', 'publication-review.sqlite3-shm',
+           'season-fingerprints.sqlite3', 'season-fingerprints.sqlite3-journal',
+           'season-fingerprints.sqlite3-wal', 'season-fingerprints.sqlite3-shm'}
 SKIP = {'.git', '.venv', 'venv', '__pycache__', '.pytest_cache', 'build', 'dist',
         'release', 'verification', 'third_party'}
 DOC_IMAGE_SHA256 = {
+    'launch_splash.png': '55778fec001860d3f2ccbd52bd50ad6e845c3dc3b546481faa4e99cb924180a1',
+    'build_hooks/launch_motion.png': 'c3fdbc2dc47d925a357347ea72f779ebaf95cd2b50359f221a07cac1e1ccff81',
     'docs/buffer-images/01-open-settings.png': '186077eed19acf700e253e82cbd0891848fb1871aec2158dec7cc1855dc853c3',
     'docs/buffer-images/02-open-api.png': '20ed8dd09735bcfdab6099d9583be922dfae4a0028df067ed8373b1ffe7830bc',
     'docs/buffer-images/03-personal-access.png': 'f32b99f3b1e3307f8418f2e7bf781801672bfdfde9efc2e95a741b645a9bb5b7',
@@ -32,9 +40,13 @@ PATTERNS = [re.compile(rb'AKIA[0-9A-Z]{16}'),
 
 def inspect_bytes(label, data):
     findings = []
-    if Path(label).name in PRIVATE:
+    path = Path(label.replace('\\', '/'))
+    name = path.name.casefold()
+    if (name in PRIVATE or name.endswith(('.env', '.gguf', '.srt', '.sqlite3', '.log'))
+            or (name.startswith('.env.') and name != '.env.example')
+            or set(part.casefold() for part in path.parts) & {'jetvideo data', 'subtitle-recovery', '.jetvideo-export-recovery'}):
         findings.append({'path': label, 'reason': 'private filename'})
-    if Path(label).suffix.lower() in ('.mp4', '.mov', '.webm', '.mkv', '.avi', '.png', '.jpg', '.jpeg'):
+    if path.suffix.lower() in ('.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v', '.wav', '.mp3', '.png', '.jpg', '.jpeg'):
         expected = DOC_IMAGE_SHA256.get(label.replace('\\', '/').removeprefix('git-history/'))
         if expected is None or sha256(data).hexdigest() != expected:
             findings.append({'path': label, 'reason': 'user media must not be in source'})

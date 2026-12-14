@@ -6,7 +6,8 @@ import pytest
 import bot
 
 
-@pytest.mark.parametrize('content', [b'', b'\0' * 12328, b'{"items":', b'\xff'])
+@pytest.mark.parametrize('content', [b'', b'\0' * 12328, b'{"items":', b'\xff'],
+                         ids=['empty', 'zero-filled', 'truncated', 'invalid-utf8'])
 def test_corrupted_history_is_reported_without_changes(tmp_path, monkeypatch, content):
     (tmp_path / 'config.json').write_text('{"videos_folder":"ready"}', encoding='utf-8')
     history = tmp_path / 'state.json'

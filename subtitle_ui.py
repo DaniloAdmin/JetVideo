@@ -1,5 +1,5 @@
 from bisect import bisect_right
-from dataclasses import replace
+from dataclasses import asdict, replace
 from fractions import Fraction
 from pathlib import Path
 import queue
@@ -11,16 +11,22 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 from app_info import APP_NAME
+from card_list import CardList
 from caption_layout import caption_lines
 from editor_ui import ACCENT_LIGHT, BG, BORDER, FG, FONT, MUTED, PANEL, PANEL2, resolve_video_tools
-from guide_ui import bind_tooltip
+from guide_ui import HelpAssistant, bind_tooltip
 from i18n import file_types, language, tr
+from local_qwen import qwen_files
+from process_lock import WorkspaceBusy, exclusive_workspace
+from recovery_files import file_identity, write_checkpoint
+from subtitle_draft import DRAFT_SETTINGS, DRAFT_VERSION, load_draft
 from subtitle_spelling import find_issues, suggestions
 from subtitles import (
     CaptionPainter, Cue, FONTS, LARGE_MODEL_NAME, SMALL_MODEL_NAME, SubtitleStyle, VAD_MODEL_NAME,
-    cue_at, export_subtitled, frame_at, hold_captions, read_srt, transcribe, word_starts,
+    cuda_whisper, cue_at, export_subtitled, frame_at, hold_captions, read_srt, transcribe, word_starts,
 )
 from ui_icons import icon
+from ui_widgets import RoundedFrame, switch_button
 from video_ad_inserter_core import VIDEO_TYPES, parse_time, probe_media
 from video_preview import VideoPreview
 
@@ -69,6 +75,12 @@ class SubtitleEditor:
         self.spelling_issues = {}
         self.jobs = queue.SimpleQueue()
         self.job_cancel = None
+        self.draft_path = editor.pref_file.parent / 'subtitle-recovery' / 'draft.json'
+        self.recognition_checkpoint = self.draft_path.with_name('recognition.json')
+        self.pending_recognition = self.pending_export = None
+        self._draft_lock = None
+        self._draft_checked = self._loading_draft = False
+        self._draft_timer = self._source_identity = self._text_row = None
         self.preview_request = None
         self.preview_running = False
         self.preview_ticket = 0
@@ -100,12 +112,100 @@ class SubtitleEditor:
     def show(self):
         self.editor._show_dialog(self.top)
         self.top.grab_set()
+        if not self._draft_checked:
+            self._draft_checked = True
+            if self._open_draft():
+                return
         if self.source is None and len(self.editor.video_files) == 1 and self.job_cancel is None:
             self._load_video(Path(self.editor.video_files[0]))
+
+    def _open_draft(self):
+        lock = exclusive_workspace(self.draft_path.parent)
+        try:
+            lock.__enter__()
+        except (OSError, WorkspaceBusy):
+            self.status.set(tr('Автосохранение недоступно. Проверь папку данных и другие окна JetVideo.'))
+            return False
+        self._draft_lock = lock
+        if draft := load_draft(self.draft_path):
+            source = Path(draft['source']['path'])
+            try:
+                if file_identity(source) == draft['source']:
+                    return self._load_video(source, draft=draft)
+            except OSError:
+                pass
+            self.status.set(tr('Видео из черновика перемещено или изменено. Выбери видео снова.'))
+            return True
+        return False
+
+    def _schedule_draft(self, *_args):
+        if (self._draft_lock is not None and self._source_identity is not None and not self._loading_draft
+                and self._draft_timer is None):
+            self._draft_timer = self.top.after(650, self.save_draft)
+
+    def _text_modified(self, _event):
+        if self.text.edit_modified():
+            self.text.edit_modified(False)
+            self._schedule_draft()
+
+    def save_draft(self):
+        if self._draft_timer is not None:
+            self.top.after_cancel(self._draft_timer)
+            self._draft_timer = None
+        if self._draft_lock is None or self.source is None or self._source_identity is None:
+            return False
+        try:
+            write_checkpoint(self.draft_path, {
+                'version': DRAFT_VERSION, 'source': self._source_identity,
+                'cues': [asdict(cue) for cue in self.cues], 'time': self.time.get(),
+                'selection': self._selected(), 'text': self.text.get('1.0', 'end-1c'),
+                'settings': {name: getattr(self, name).get() for name in DRAFT_SETTINGS},
+                'language': LANGUAGES.get(self.language.get(), 'auto'), 'detected': self.detected_language,
+                'color': self.selected_color, 'accent': self.selected_accent,
+                'import_hold': self.import_hold_available, 'show_example': self.show_example,
+                'pending_recognition': self.pending_recognition, 'pending_export': self.pending_export,
+            })
+        except OSError:
+            self.status.set(tr('Не удалось сохранить черновик субтитров.'))
+            return False
+        return True
+
+    def _restore_draft(self, draft):
+        self._loading_draft = True
+        try:
+            for name, value in draft.get('settings', {}).items():
+                if name in DRAFT_SETTINGS and type(value) is type(getattr(self, name).get()):
+                    getattr(self, name).set(value)
+            for field, key in (('selected_color', 'color'), ('selected_accent', 'accent')):
+                if key in draft:
+                    setattr(self, field, draft[key])
+            self._set_language(draft.get('language', 'auto'))
+            self.detected_language = draft.get('detected')
+            self._load_cues(draft['cues'], imported=draft.get('import_hold') is True)
+            self.show_example = draft.get('show_example') is True
+            row = draft.get('selection')
+            if type(row) is int and 0 <= row < len(self.cues):
+                self._select_row(row)
+                if isinstance(draft.get('text'), str):
+                    self._replace_text(draft['text'])
+            timestamp = draft.get('time')
+            if type(timestamp) in (int, float) and 0 <= timestamp <= self.info.duration:
+                self.time.set(timestamp)
+            self.pending_recognition = draft.get('pending_recognition')
+            self.pending_export = draft.get('pending_export')
+            self.status.set(tr('Черновик субтитров восстановлен.'))
+        finally:
+            self._loading_draft = False
+        self.request_frame()
+
+    def _set_language(self, code):
+        label = next((label for label, value in LANGUAGES.items() if value == code), tr('Автоопределение'))
+        self.language.set(label)
 
     def close(self):
         self.pause_playback()
         if self.job_cancel is None:
+            self.save_draft()
             if self.top.grab_current() is self.top:
                 self.top.grab_release()
             self.top.withdraw()
@@ -113,8 +213,12 @@ class SubtitleEditor:
             self.job_cancel.set()
 
     def _destroyed(self, event):
-        if event.widget is self.top and self.playback is not None:
-            self.playback.close()
+        if event.widget is self.top:
+            if self.playback is not None:
+                self.playback.close()
+            if self._draft_lock is not None:
+                self._draft_lock.__exit__(None, None, None)
+                self._draft_lock = None
 
     def _build(self, whisper_tools):
         top = self.top
@@ -146,6 +250,14 @@ class SubtitleEditor:
             options.add_separator()
         for label in (tr('Автоопределение'), *LANGUAGES):
             options.add_radiobutton(label=label, variable=self.language, value=label)
+        if whisper_tools:
+            options.add_separator()
+            installed = cuda_whisper(binary) is not None
+            for label, mode in ((tr('Устройство · Авто'), 'auto'),
+                                ('NVIDIA CUDA' if installed else tr('NVIDIA CUDA · не установлено'), 'cuda'),
+                                (tr('Процессор (CPU)'), 'cpu')):
+                options.add_radiobutton(label=label, variable=editor.whisper_device, value=mode,
+                                        state='disabled' if mode == 'cuda' and not installed else 'normal')
         options.add_separator()
         options.add_command(label=tr('Добавить задержку к SRT'), command=self._hold_imported_cues)
         self.hold_option = options.index('end')
@@ -160,11 +272,18 @@ class SubtitleEditor:
 
         header.bind('<Configure>', reflow_header)
         tk.Label(top, textvariable=self.file_label, bg=BG, fg=MUTED, anchor='w').pack(fill='x')
+        self.recovery_actions = tk.Frame(top, bg=BG)
+        self.resume_recognition_button = editor._btn(self.recovery_actions, tr('Продолжить распознавание'),
+                                                     self.resume_recognition, compact=True)
+        self.resume_export_button = editor._btn(self.recovery_actions, tr('Продолжить экспорт MP4'),
+                                                self.resume_export, compact=True)
+        self.resume_recognition_button.pack(side='left')
+        self.resume_export_button.pack(side='left', padx=5)
 
-        content = tk.PanedWindow(top, orient='horizontal', bg=BG, sashwidth=6, bd=0)
+        self.content = content = tk.PanedWindow(top, orient='horizontal', bg=BG, sashwidth=6, bd=0)
         content.pack(fill='both', expand=True, pady=6)
-        video = tk.Frame(content, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
-        rail = tk.Frame(content, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        video = RoundedFrame(content, bg=PANEL, border=BORDER, radius=12)
+        rail = RoundedFrame(content, bg=PANEL, border=BORDER, radius=12)
         content.add(video, minsize=250, stretch='always')
         content.add(rail, minsize=330, width=370, stretch='never')
         sidebar = ttk.Notebook(rail, style='Ad.TNotebook')
@@ -219,16 +338,13 @@ class SubtitleEditor:
             (tr('Подсвечивать активное слово'), self.highlight),
             (tr('Перемещать только выбранную фразу'), self.local_position),
         ):
-            tk.Checkbutton(controls, text=label, variable=setting, bg=PANEL, fg=FG,
-                           activebackground=PANEL, activeforeground=FG, selectcolor=PANEL2).pack(anchor='w')
-        tree_frame = tk.Frame(phrases, bg=PANEL2)
-        tree_frame.pack(fill='both', expand=True, pady=(5, 0))
-        self.listing = ttk.Treeview(tree_frame, columns=('time', 'text'), show='headings', height=4,
-                                    style='Ad.Treeview', selectmode='browse')
-        self.listing.heading('time', text=tr('Время'))
-        self.listing.heading('text', text=tr('Фраза'))
-        self.listing.column('time', width=83, stretch=False)
-        self.listing.column('text', width=205)
+            switch_button(controls, label, setting).pack(anchor='w')
+        tree_frame = tk.Frame(phrases, bg=PANEL)
+        phrases.columnconfigure(0, weight=1)
+        phrases.rowconfigure(0, weight=1)
+        tree_frame.grid(row=0, column=0, sticky='nsew', pady=(5, 0))
+        self.listing = CardList(tree_frame, columns=('time', 'text'), title='text', tags=('time',),
+                                title_lines=2, height=3)
         self.listing.pack(side='left', fill='both', expand=True)
         scrollbar = ttk.Scrollbar(tree_frame, orient='vertical', command=self.listing.yview, style='Ad.Vertical.TScrollbar')
         scrollbar.pack(side='right', fill='y')
@@ -237,7 +353,7 @@ class SubtitleEditor:
         self.listing.bind('<Delete>', self.delete_cue)
         self.listing.tag_configure('spelling', foreground='#F5C875')
         phrase_actions = tk.Frame(phrases, bg=PANEL)
-        phrase_actions.pack(fill='x', pady=(6, 0))
+        phrase_actions.grid(row=1, column=0, sticky='ew', pady=(6, 0))
         self.add_button = editor._btn(phrase_actions, tr('Добавить фразу'), self.add_cue, compact=True)
         self.add_button.pack(side='left')
         self.delete_button = editor._btn(phrase_actions, tr('Удалить фразу'), self.delete_cue, compact=True)
@@ -249,29 +365,51 @@ class SubtitleEditor:
         bind_tooltip(self.up_button, tr('Переместить фразу выше'))
         bind_tooltip(self.down_button, tr('Переместить фразу ниже'))
         self.timing = editor._label(phrases, '', 9, MUTED, wraplength=305, justify='left', anchor='w')
-        self.timing.pack(fill='x')
+        self.timing.grid(row=2, column=0, sticky='ew')
         self.text = tk.Text(phrases, height=2, bg=PANEL2, fg=FG, insertbackground=FG, wrap='word',
                             font=(FONT, 10), bd=0, padx=4, pady=3)
-        self.text.pack(fill='x', pady=4)
+        self.text.grid(row=3, column=0, sticky='ew', pady=4)
         self.text.tag_configure('spelling', foreground='#F5C875', underline=True)
         self.text.bind('<Button-3>', self.spelling_menu)
+        self.text.bind('<<Modified>>', self._text_modified)
         self.spelling_popup = tk.Menu(self.top, tearoff=False, bg=PANEL2, fg=FG,
                                       activebackground=ACCENT_LIGHT, activeforeground=BG)
         edit_row = tk.Frame(phrases, bg=PANEL)
-        edit_row.pack(fill='x')
+        edit_row.grid(row=4, column=0, sticky='ew')
         editor._btn(edit_row, tr('Сохранить правку'), self.apply_edit, glyph='check', compact=True).pack(side='left')
         editor._btn(edit_row, tr('Сохранить SRT'), self.save_srt, compact=True).pack(side='right')
+        if qwen_files():
+            button = editor._btn(edit_row, 'Qwen', self.ask_qwen, compact=True)
+            button.pack(side='left', padx=(5, 0))
+            bind_tooltip(button, tr('Проверить текст фразы с Qwen'))
 
         footer = tk.Frame(top, bg=BG)
         footer.pack(side='bottom', fill='x', before=content)
         actions = tk.Frame(footer, bg=BG)
         actions.pack(fill='x', pady=(4, 0))
-        self.export_button = editor._btn(actions, tr('Экспортировать MP4'), self.export, 'primary', glyph='upload', compact=True)
+        export_modes = tk.Frame(actions, bg=BG)
+        export_modes.grid(row=0, column=0, sticky='w')
+        self.export_button = editor._btn(export_modes, tr('Экспортировать MP4'), self.export, 'primary',
+                                         glyph='upload', compact=True)
         self.export_button.pack(side='left')
+        self.nvenc_button = editor._btn(export_modes, tr('Экспорт через NVIDIA'),
+                                       lambda: self.export(use_nvenc=True), compact=True)
+        self.nvenc_button.pack(side='left', padx=(6, 0))
+        bind_tooltip(self.nvenc_button, tr('По возможности использует NVDEC и CUDA для наложения субтитров. Без NVENC экспорт идёт на процессоре.'))
         self.cut_button = editor._btn(actions, tr('Передать в нарезку'), self.send_to_cut, glyph='scissors', compact=True)
-        self.cut_button.pack(side='left', padx=6)
+        self.cut_button.grid(row=0, column=1, sticky='w', padx=6)
+        actions.columnconfigure(2, weight=1)
         self.cancel_button = editor._btn(actions, tr('Отмена'), self.close, compact=True)
-        self.cancel_button.pack(side='right')
+        self.cancel_button.grid(row=0, column=3, sticky='e')
+
+        def reflow_actions(event):
+            required = export_modes.winfo_reqwidth() + self.cut_button.winfo_reqwidth() + self.cancel_button.winfo_reqwidth() + 12
+            stacked = event.width < required
+            if int(self.cut_button.grid_info()['row']) != int(stacked):
+                self.cut_button.grid_configure(row=int(stacked), column=int(not stacked),
+                                               padx=0 if stacked else 6, pady=(5, 0) if stacked else 0)
+
+        actions.bind('<Configure>', reflow_actions)
 
         details = tk.Frame(footer, bg=BG)
         details.pack(fill='x', pady=(5, 0))
@@ -285,15 +423,27 @@ class SubtitleEditor:
                          self.outline, self.highlight, self.background):
             variable.trace_add('write', lambda *_: self.redraw())
         self.language.trace_add('write', self._clear_spelling)
+        for name in (*DRAFT_SETTINGS, 'language'):
+            getattr(self, name).trace_add('write', self._schedule_draft)
         self._set_buttons()
 
     def _set_buttons(self):
         busy = self.job_cancel is not None
         selected = self._selected()
         for button in (self.open_button, self.import_button, self.transcribe_button, self.export_button,
-                       self.transcription_options, self.add_button):
+                       self.nvenc_button, self.transcription_options, self.add_button):
             button.configure(state='disabled' if busy else 'normal')
         self.options_menu.entryconfigure(self.hold_option, state='normal' if self.import_hold_available and not busy else 'disabled')
+        for pending, button in ((self.pending_recognition, self.resume_recognition_button),
+                                (self.pending_export, self.resume_export_button)):
+            if pending and not busy:
+                button.pack(side='left', padx=(0, 5))
+            else:
+                button.pack_forget()
+        if not busy and (self.pending_recognition or self.pending_export):
+            self.recovery_actions.pack(fill='x', pady=(4, 0), before=self.content)
+        else:
+            self.recovery_actions.pack_forget()
         self.spelling_button.configure(state='normal' if self.cues and not busy else 'disabled')
         self.delete_button.configure(state='normal' if selected is not None and not busy else 'disabled')
         self.up_button.configure(state='normal' if selected is not None and selected > 0 and not busy else 'disabled')
@@ -344,7 +494,10 @@ class SubtitleEditor:
             self.editor.busy = False
             self.editor._update_badges()
             if kind in ('open', 'open-transcribe'):
-                self.source, self.ffmpeg, self.info, self.image = data
+                source, self.ffmpeg, self.info, self.image, identity, draft = data
+                if identity != self._source_identity:
+                    self.pending_recognition = self.pending_export = None
+                self.source, self._source_identity = source, identity
                 self.frame_size = self.image.size
                 self.result = None
                 self.seek.configure(to=self.info.duration)
@@ -352,17 +505,24 @@ class SubtitleEditor:
                 self.file_label.set(self.source.name)
                 self.status.set(tr('Выбери видео и загрузи SRT или распознай речь.'))
                 self.redraw()
+                if draft is not None and draft['source'] == identity:
+                    self._restore_draft(draft)
+                self.save_draft()
                 if kind == 'open-transcribe':
                     self.auto_captions()
             elif kind == 'cues':
                 if data:
                     self.detected_language = None
                     self._load_cues(data, imported=True)
+                    self.save_draft()
             elif kind == 'transcribed':
-                cues, detected_language = data
+                cues, detected_language, devices = data
                 if cues:
                     self.detected_language = detected_language
                     self._load_cues(cues)
+                    if devices:
+                        self.status.set(self.status.get() + ' · ' + ' → '.join(dict.fromkeys(devices)))
+                    self._finish_recognition()
             elif kind == 'spelling':
                 self._show_spelling_results(*data)
             elif kind == 'spelling-menu':
@@ -370,8 +530,12 @@ class SubtitleEditor:
             elif kind == 'export':
                 if data:
                     self.result, self.result_step = data
+                    self.pending_export = None
                     self.status.set(tr('Готово: ') + self.result.name)
+                    self.save_draft()
             elif kind == 'error':
+                if self.pending_recognition is not None and data == tr('Речь для субтитров не найдена.'):
+                    self._finish_recognition()
                 self.status.set(tr('Ошибка обработки.'))
                 messagebox.showerror(APP_NAME, data, parent=self.top)
             else:
@@ -385,20 +549,22 @@ class SubtitleEditor:
         if selected:
             self._load_video(Path(selected), transcribe=transcribe)
 
-    def _load_video(self, source, *, transcribe=False):
+    def _load_video(self, source, *, transcribe=False, draft=None):
         tools = resolve_video_tools(self.editor.ffmpeg_path.get())
         if not tools:
             messagebox.showerror(APP_NAME, tr('Пара FFmpeg и FFprobe не найдена.'), parent=self.top)
-            return
+            return False
         self.preview_ticket += 1
         self.preview_request = None
         self.status.set(tr('Читаю длительность: ') + source.name)
 
         def load(_cancel, _notify):
             ffmpeg, ffprobe = tools
-            return source, ffmpeg, probe_media(ffprobe, str(source)), frame_at(ffmpeg, source, 0)
+            identity = file_identity(source)
+            return source, ffmpeg, probe_media(ffprobe, str(source)), frame_at(ffmpeg, source, 0), identity, draft
 
         self._start('open-transcribe' if transcribe else 'open', load)
+        return True
 
     def import_srt(self):
         self.pause_playback()
@@ -407,7 +573,7 @@ class SubtitleEditor:
             self.status.set(tr('Загрузка субтитров…'))
             self._start('cues', lambda _cancel, _notify: read_srt(Path(name)))
 
-    def auto_captions(self):
+    def auto_captions(self, *, resume_device=None):
         if self.source is None:
             self.select_video(transcribe=True)
             return
@@ -428,14 +594,40 @@ class SubtitleEditor:
             messagebox.showerror(APP_NAME, tr('Для режима «Только речь» добавь модель {0} в tools/whisper.').format(VAD_MODEL_NAME), parent=self.top)
             return
         spoken_language = LANGUAGES.get(self.language.get(), 'auto')
+        device = resume_device or self.editor.whisper_device.get()
+        self.pending_recognition = {'language': spoken_language, 'quality': model.name,
+                                    'speech_only': vad_model is not None, 'device': device}
+        checkpoint = self.recognition_checkpoint if self.save_draft() else None
+        if checkpoint is None:
+            self.pending_recognition = None
+        ffmpeg, source, duration = self.ffmpeg, self.source, self.info.duration
 
         def recognize(cancel, notify):
-            detected = []
-            cues = transcribe(self.ffmpeg, self.source, whisper, model, spoken_language, cancel, notify,
-                              duration=self.info.duration, vad_model=vad_model, on_language=detected.append)
-            return cues, detected[0] if detected else None
+            detected, devices = [], []
+            cues = transcribe(ffmpeg, source, whisper, model, spoken_language, cancel, notify,
+                              duration=duration, vad_model=vad_model, on_language=detected.append,
+                              checkpoint=checkpoint, device=device, on_device=devices.append)
+            return cues, (detected[0] if detected else None), devices
 
         self._start('transcribed', recognize)
+
+    def _finish_recognition(self):
+        pending = self.pending_recognition
+        self.pending_recognition = None
+        if self.save_draft():
+            try:
+                self.recognition_checkpoint.unlink(missing_ok=True)
+            except OSError:
+                pass
+        else:
+            self.pending_recognition = pending
+
+    def resume_recognition(self):
+        if self.pending_recognition is not None:
+            self.quality.set(self.pending_recognition['quality'])
+            self._set_language(self.pending_recognition['language'])
+            self.speech_only.set(self.pending_recognition['speech_only'])
+            self.auto_captions(resume_device=self.pending_recognition.get('device', 'cpu'))
 
     def _subtitle_language(self):
         return LANGUAGES.get(self.language.get()) or self.detected_language or ('uk' if language() == 'uk' else 'ru')
@@ -562,6 +754,7 @@ class SubtitleEditor:
         }
         self._refresh_listing(index)
         self.status.set(tr('Фраза добавлена.'))
+        self._schedule_draft()
 
     def move_cue(self, offset):
         index = self._selected()
@@ -588,6 +781,7 @@ class SubtitleEditor:
         self._select_row(target)
         self.listing.focus_set()
         self.status.set(tr('Фраза перемещена.'))
+        self._schedule_draft()
 
     def delete_cue(self, _event=None):
         index = self._selected()
@@ -604,6 +798,7 @@ class SubtitleEditor:
         self._refresh_listing(index)
         self.listing.focus_set()
         self.status.set(tr('Фраза удалена.'))
+        self._schedule_draft()
         return 'break'
 
     def _hold_imported_cues(self):
@@ -614,6 +809,7 @@ class SubtitleEditor:
         self.import_hold_available = False
         self.result = None
         self.status.set(tr('Задержка добавлена к импортированным субтитрам.'))
+        self._schedule_draft()
         self.redraw()
         self._set_buttons()
 
@@ -621,19 +817,28 @@ class SubtitleEditor:
         selection = self.listing.selection()
         return int(selection[0]) if selection else None
 
+    def _replace_text(self, phrase):
+        self.text.delete('1.0', 'end')
+        self.text.insert('1.0', phrase)
+        self.text.edit_modified(False)
+
     def select_cue(self, _event=None):
         index = self._selected()
         self._set_buttons()
-        self.text.delete('1.0', 'end')
+        if _event is not None and index == self._text_row:
+            return
+        self._text_row = index
+        self._replace_text(self.cues[index].text if index is not None else '')
+        self._schedule_draft()
         if index is None:
             self.redraw()
             return
         self.pause_playback()
         cue = self.cues[index]
-        self.text.insert('1.0', cue.text)
         self._mark_spelling(index)
         self.time.set(cue.start / 1000)
-        self.request_frame()
+        if not self._loading_draft:
+            self.request_frame()
 
     def apply_edit(self):
         index = self._selected()
@@ -649,6 +854,7 @@ class SubtitleEditor:
         self.listing.set(str(index), 'text', ' '.join(text.split()))
         self._set_spelling(index, ())
         self._mark_spelling(index)
+        self._schedule_draft()
         self.redraw()
 
     def _clear_spelling(self, *_args):
@@ -677,6 +883,14 @@ class SubtitleEditor:
                 column = self.text.tk.call('string', 'length', before.rsplit('\n', 1)[-1])
                 locations.append(f'{line}.{column}')
             self.text.tag_add('spelling', *locations)
+
+    def ask_qwen(self):
+        selection = self.text.tag_ranges('sel')
+        text = self.text.get(*(selection or ('1.0', 'end-1c'))).strip()
+        if not text:
+            self.status.set(tr('Введи текст фразы.'))
+            return
+        HelpAssistant(self.top).open_for_subtitles(text)
 
     def check_spelling(self):
         if not self.cues:
@@ -787,6 +1001,7 @@ class SubtitleEditor:
 
     def _slider_changed(self, _value):
         if self.playback is None:
+            self._schedule_draft()
             self.request_frame()
 
     def toggle_playback(self):
@@ -810,6 +1025,7 @@ class SubtitleEditor:
         if self.playback is not None:
             self.playback.close()
             self.playback = None
+            self._schedule_draft()
             self._set_buttons()
 
     def _playback_tick(self, playback):
@@ -859,6 +1075,7 @@ class SubtitleEditor:
                 self.selected_accent = hex_color
             else:
                 self.selected_color = hex_color
+            self._schedule_draft()
             self.redraw()
 
     def redraw(self):
@@ -919,33 +1136,57 @@ class SubtitleEditor:
             index = cue_at(self.cues, self.starts, round(self.time.get() * 1000))
             if index is not None:
                 self.cues[index] = replace(self.cues[index], position=position)
+                self._schedule_draft()
                 self.redraw()
         else:
             self.x.set(f'{position[0]:g}')
             self.y.set(f'{position[1]:g}')
 
-    def export(self):
+    def export(self, *, use_nvenc=False, resume=None):
         self.pause_playback()
         if not self.source or not self.cues:
             self.status.set(tr('Выбери видео и добавь субтитры.'))
             return
         try:
             style = self._style()
-            step = parse_time(self.keyframes.get()) if self.keyframes.get().strip() else 0
+            step = resume['step'] if resume is not None else (
+                parse_time(self.keyframes.get()) if self.keyframes.get().strip() else 0)
         except ValueError as exc:
             self.status.set(str(exc))
             return
-        path = filedialog.asksaveasfilename(parent=self.top, initialdir=str(self.source.parent),
-                                            initialfile=self.source.stem + '_subtitles.mp4',
-                                            defaultextension='.mp4', filetypes=(('MP4', '*.mp4'),))
+        if resume is not None:
+            path = resume['path']
+            use_nvenc = resume['use_nvenc']
+        else:
+            path = filedialog.asksaveasfilename(parent=self.top, initialdir=str(self.source.parent),
+                                                initialfile=self.source.stem + '_subtitles.mp4',
+                                                defaultextension='.mp4', filetypes=(('MP4', '*.mp4'),))
         if path:
-            cues = tuple(self.cues)
+            destination = Path(path).resolve()
+            if destination.exists():
+                if resume is not None:
+                    self.pending_export = None
+                    self.save_draft()
+                    self._set_buttons()
+                self.status.set(tr('Этот MP4 уже существует. Проверь его в папке или выбери новое имя.'))
+                return
+            self.pending_export = {'path': str(destination), 'step': step, 'use_nvenc': use_nvenc}
+            recover = self.save_draft()
+            if not recover:
+                self.pending_export = None
+            ffmpeg, source, info, frame_size, cues = self.ffmpeg, self.source, self.info, self.frame_size, tuple(self.cues)
+
             def render(cancel, notify):
                 result = export_subtitled(
-                    self.ffmpeg, self.source, Path(path), self.info, self.frame_size, cues, style, step, cancel, notify)
+                    ffmpeg, source, destination, info, frame_size, cues, style, step, cancel, notify,
+                    use_nvenc=use_nvenc, recover=recover)
                 return (result, step) if result else None
 
             self._start('export', render)
+
+    def resume_export(self):
+        if self.pending_export is not None:
+            self.export(resume=self.pending_export)
 
     def send_to_cut(self):
         if self.result and self.result.is_file() and self.job_cancel is None:

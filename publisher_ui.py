@@ -8,17 +8,22 @@ import queue
 import re
 import shutil
 import sys
-from tempfile import NamedTemporaryFile
 import threading
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from zoneinfo import ZoneInfo
 
 import bot
-from app_info import APP_NAME, PRODUCT_NAME, VERSION, portable_home
+from background import WatchRecovery
+from app_info import APP_NAME, DISPLAY_VERSION, PRODUCT_NAME, SITE_URL, portable_home
+from card_list import CardList
+from credential_store import (
+    CredentialError, LockedCredentials, SECRET_KEYS, WINDOWS_PROTECTION,
+    load_env, protect_legacy_env, write_env,
+)
 from guide_ui import bind_tooltip
 from handoff import CopyJob, HandoffPlan, transfer
 from music_check import MUSIC_REGIONS, MusicCheckCancelled, MusicCheckError, validate_music_credentials
@@ -26,28 +31,25 @@ from music_preflight import MusicPreflightBlocked, preflight_music
 import portfolio
 from process_lock import WorkspaceBusy, exclusive_workspace
 from profiles import ProfileStore
+from publication_review import ApprovalRequest, ReviewError, ReviewQueue
+from publication_review_ui import PublicationReviewDialog
 from insights_ui import InsightsMixin
+from publisher_colors import (
+    ACCENT, ACCENT_BORDER, ACCENT_HOVER, ACCENT_TINT, BG, BORDER, BORDER_SOFT,
+    FG, FONT, GREEN, INPUT_BG, MONO, MUTED, NAV_HOVER, NAV_SELECTED,
+    ON_ACCENT, PANEL, PANEL2, PINE, PINE_BORDER, PINE_TEXT,
+    PINE_TINT, RED, SIDEBAR, YELLOW,
+)
 from timezone_ui import TimezoneMenu
 from ui_icons import icon
 from ui_motion import Tween
+from ui_widgets import (
+    PillBadge, PipelineBar, RoundedFrame, bind_hover_fade, button_palette,
+    rounded_button, style_ttk, switch_button, toggle_icons,
+)
+from watch_log_ui import WatchJournal
+from windows_file_drop import accept_file_drops
 
-BG = "#090E1A"
-SIDEBAR = "#101829"
-NAV_SELECTED = "#242847"
-NAV_HOVER = "#19243A"
-PANEL = "#151E30"
-PANEL2 = "#1B2840"
-BORDER = "#2B3850"
-FG = "#F4F6FF"
-MUTED = "#98A8C1"
-ACCENT = "#8B80FA"
-ACCENT_HOVER = "#a39bff"
-CYAN = "#4BD8D0"
-GREEN = "#54D9A7"
-YELLOW = "#F5C875"
-RED = "#FB8393"
-FONT = "Segoe UI"
-MONO = "Consolas"
 VIDEO_EXTS = {".mp4", ".mov", ".webm"}
 ENV_KEYS = [
     ("BUFFER_API_KEY", "Buffer API Key"),
@@ -58,7 +60,12 @@ ENV_KEYS = [
     ("R2_PUBLIC_BASE_URL", "R2 Public URL"),
 ]
 MUSIC_ENV_KEYS = ("ACRCLOUD_TOKEN", "ACRCLOUD_REGION", "ACRCLOUD_CONTAINER_ID", "ACR_CHECK_WATCH")
-SECRET_KEYS = {"BUFFER_API_KEY", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "ACRCLOUD_TOKEN"}
+PIPELINE_LINKS = (
+    ('JetVideo', 'normal', SITE_URL),
+    ('Cloudflare R2', 'pine_subtle', 'https://dash.cloudflare.com/'),
+    ('Buffer', 'accent_subtle', 'https://publish.buffer.com/channels'),
+    ('TikTok', 'normal', 'https://www.tiktok.com/tiktokstudio/content'),
+)
 
 
 def bundled(name: str) -> Path:
@@ -68,6 +75,10 @@ def bundled(name: str) -> Path:
 def data_home() -> Path:
     if portable := portable_home():
         return portable
+    return standard_data_home()
+
+
+def standard_data_home() -> Path:
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         return Path(base or Path.home()) / "JetVideo Modern"
@@ -133,9 +144,10 @@ def setup_workspace(home: Path, selected: Path | None = None) -> tuple[Path, Pat
     return root, pref
 
 
-def copy_workspace(source: Path, target: Path) -> Path:
+def copy_workspace(source: Path, target: Path, *, final_root: Path | None = None) -> Path:
     source = source.resolve()
     target = target.resolve()
+    final_root = final_root.resolve() if final_root else target
     if not source.is_dir() or not (source / "config.json").is_file() or not (source / "state.json").is_file():
         raise ValueError(tr('Исходная папка не содержит config.json и state.json'))
     if source == target or source in target.parents or target in source.parents:
@@ -146,7 +158,7 @@ def copy_workspace(source: Path, target: Path) -> Path:
         raise ValueError(tr('Родительская папка не существует'))
     staging = target.with_name(f".{target.name}.copying-{uuid.uuid4().hex[:10]}")
     try:
-        shutil.copytree(source, staging)
+        shutil.copytree(source, staging, ignore=shutil.ignore_patterns('.jojo.lock'))
         if not (staging / "state.json").is_file() or not (staging / "config.json").is_file():
             raise OSError(tr('Не удалось полностью скопировать историю и настройки'))
         for cfg_path in staging.rglob("config.json"):
@@ -157,7 +169,7 @@ def copy_workspace(source: Path, target: Path) -> Path:
                 if value and Path(value).is_absolute():
                     folder = Path(value).resolve()
                     if folder == source or source in folder.parents:
-                        cfg[key] = str(target / folder.relative_to(source))
+                        cfg[key] = str(final_root / folder.relative_to(source))
                         changed = True
             if changed:
                 write_json(cfg_path, cfg)
@@ -186,29 +198,21 @@ def initialize_workspace(root: Path):
 
 
 def parse_env(path: Path) -> dict[str, str]:
-    from dotenv import dotenv_values
-    result = {k: v or '' for k, v in dotenv_values(path, interpolate=False).items()} if path.exists() else {}
+    result = load_env(path)
     bot._secrets.update(result.get(k, '') for k in SECRET_KEYS)
     return result
 
 
-def save_env(path: Path, values: dict[str, str]):
-    merged = parse_env(path)
+def save_env(path: Path, values: dict[str, str], *, replace_locked: bool = False):
+    try:
+        merged = parse_env(path)
+    except LockedCredentials:
+        if not replace_locked:
+            raise
+        merged = {}
     merged.update(values)
     bot._secrets.update(merged.get(k, '') for k in SECRET_KEYS)
-    lines = [f"# {PRODUCT_NAME} credentials — private, never share this file."]
-    keys = [name for name, _ in ENV_KEYS] + [name for name in MUSIC_ENV_KEYS if name in merged]
-    for key in keys:
-        val = merged.get(key, "").replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
-        lines.append(f'{key}="{val}"')
-    stream = NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.env-', suffix='.tmp', delete=False)
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            stream.write("\n".join(lines) + "\n")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_env(path, merged)
 
 
 def reveal(path: Path):
@@ -224,10 +228,33 @@ def reveal(path: Path):
         subprocess.Popen(["xdg-open", str(path)])
 
 
+def queue_badges(rows, records):
+    selected = dict(bot.video_groups(rows))
+    badges = {}
+    blocked = False
+    for part, path in rows:
+        choices = selected[part]
+        status = records.get(str(part), {}).get('status')
+        if len(choices) > 1:
+            badges[path] = (tr('Конфликт №{0}').format(part), 'conflict')
+            blocked = True
+        elif path != choices[0]:
+            badges[path] = (tr('Приоритет у версии с баннером'), 'original')
+        elif status in ('sent', 'scheduled', 'sending', 'draft', 'needs_approval', 'submitting', 'uncertain', 'error'):
+            badges[path] = (tr('Занято в истории'), 'held')
+        elif blocked:
+            badges[path] = (tr('После конфликта'), 'held')
+        else:
+            badges[path] = (tr('Ожидает слот'), 'ready')
+    return badges
+
+
 class ModernApp(InsightsMixin, tk.Frame):
-    def __init__(self, master, *, connection_help=None, captions_help=None, music_help=None):
+    def __init__(self, master, *, connection_help=None, captions_help=None, music_help=None,
+                 open_tiktok_preview=None, on_watch_change=None):
         super().__init__(master, bg=BG)
         self.music_help = music_help
+        self.on_watch_change = on_watch_change
         self.home = data_home()
         try:
             self.workspace_dir, self.preferences = self._choose_startup_workspace()
@@ -235,13 +262,19 @@ class ModernApp(InsightsMixin, tk.Frame):
             self.destroy()
             raise
         self.store = ProfileStore(self.workspace_dir)
+        self.review_queue = ReviewQueue(self.workspace_dir)
+        self.review_enabled = tk.BooleanVar(self)
+        self.review_count = tk.StringVar(self)
         self.root_dir = self.store.selected().root
         self.config_data = read_json(self.root_dir / "config.json", {})
         self.messages: queue.Queue[tuple[str, object]] = queue.Queue()
         self.worker: threading.Thread | None = None
         self.migrating = False
         self.watch_worker: threading.Thread | None = None
+        self.watch_review_requests = None
+        self._watch_review_lock = threading.Lock()
         self.watch_stop = threading.Event()
+        self.watch_group = None
         self.music_stop = threading.Event()
         self.active_page = "dashboard"
         self.page_map: dict[str, tk.Frame] = {}
@@ -265,7 +298,7 @@ class ModernApp(InsightsMixin, tk.Frame):
         }
         self.configure(bg=BG)
         self._init_style()
-        self._build_shell()
+        self._build_shell(open_tiktok_preview)
         self._build_dashboard()
         self._build_history()
         self._build_accounts()
@@ -319,29 +352,7 @@ class ModernApp(InsightsMixin, tk.Frame):
                 messagebox.showerror(tr('Не удалось выбрать workspace'), str(exc), parent=self)
 
     def _init_style(self):
-        style = ttk.Style(self)
-        style.theme_use("clam")
-        style.configure("Modern.Treeview", font=(FONT, 10), rowheight=34, background=PANEL,
-                        foreground=FG, fieldbackground=PANEL, borderwidth=0)
-        style.map("Modern.Treeview", background=[("selected", "#39476B")], foreground=[("selected", "#FFFFFF")])
-        style.configure("History.Modern.Treeview", rowheight=29)
-        style.configure("Modern.Treeview.Heading", font=(FONT, 10, "bold"), foreground=MUTED,
-                        background=PANEL2, padding=(11, 11), borderwidth=0, relief="flat")
-        style.map("Modern.Treeview.Heading", background=[("active", "#283855")])
-        style.configure("Profile.TCombobox", font=(FONT, 10), fieldbackground=PANEL2,
-                        background=PANEL2, foreground=FG, arrowcolor=FG, borderwidth=0, padding=6)
-        style.map("Profile.TCombobox", fieldbackground=[("readonly", PANEL2)], foreground=[("readonly", FG)])
-        style.configure("Timezone.TMenubutton", background=PANEL2, foreground=FG, arrowcolor=FG,
-                        bordercolor=BORDER, lightcolor=PANEL2, darkcolor=PANEL2,
-                        padding=(8, 7), font=(FONT, 11), anchor="w", width=26)
-        style.map("Timezone.TMenubutton", background=[("active", "#2B3A59")])
-        style.configure("Actions.TMenubutton", background=PANEL2, foreground=FG, arrowcolor=MUTED,
-                        bordercolor=PANEL2, lightcolor=PANEL2, darkcolor=PANEL2,
-                        padding=(11, 8), font=(FONT, 10, "bold"), focuscolor=ACCENT)
-        style.map("Actions.TMenubutton", background=[("active", NAV_HOVER)])
-        for scrollbar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
-            style.configure(scrollbar, troughcolor=PANEL, background=PANEL2,
-                            darkcolor=PANEL2, lightcolor=PANEL2, borderwidth=0)
+        style_ttk(self)
 
     @staticmethod
     def label(parent, text: str, size: int = 11, color: str = FG, bold: bool = False, **kwargs) -> tk.Label:
@@ -349,29 +360,24 @@ class ModernApp(InsightsMixin, tk.Frame):
                         font=(FONT, size, "bold" if bold else "normal"), **kwargs)
 
     def button(self, parent, text: str, command, kind="normal", size=10, *, glyph=None, **kwargs) -> tk.Button:
-        bg, hover, fg = {
-            "primary": (ACCENT, ACCENT_HOVER, "#101226"),
-            "normal": (PANEL2, "#2B3A59", FG),
-            "ghost": (PANEL, "#273650", FG),
-            "danger": ("#422A3A", "#654057", RED),
-        }[kind]
+        bg, hover, fg, border = button_palette(kind)
         b = tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
                       activeforeground=fg, activebackground=hover,
                       borderwidth=0, relief="flat", highlightthickness=1,
-                      highlightbackground=parent.cget("bg"), highlightcolor=ACCENT,
-                      cursor="hand2", font=(FONT, size, "bold"), padx=12, pady=8, **kwargs)
+                      highlightbackground=border if kind in ("primary", "pine", "pine_subtle", "danger") else BORDER,
+                      highlightcolor=ACCENT,
+                      cursor="hand2", font=(FONT, size, "bold"), padx=13, pady=8, **kwargs)
         if glyph:
             b.icon = icon(b, glyph, fg, size=15)
             b.configure(image=b.icon, compound="left", text=f"  {text}")
-        b.bind("<Enter>", lambda e: b.configure(bg=hover) if b.cget("state") != "disabled" else None)
-        b.bind("<Leave>", lambda e: b.configure(bg=bg) if b.cget("state") != "disabled" else None)
+        bind_hover_fade(b, bg, hover)
         return b
 
     def actions_menu(self, parent, items):
         button = ttk.Menubutton(parent, text=tr('Другие действия'), style="Actions.TMenubutton",
                                 cursor="hand2", takefocus=True)
-        menu = tk.Menu(button, tearoff=False, bg=PANEL2, fg=FG, activebackground=ACCENT,
-                       activeforeground=BG, font=(FONT, 10))
+        menu = tk.Menu(button, tearoff=False, bg=PANEL2, fg=FG, activebackground=ACCENT_TINT,
+                       activeforeground=FG, font=(FONT, 10))
         for item in items:
             if item is None:
                 menu.add_separator()
@@ -382,39 +388,45 @@ class ModernApp(InsightsMixin, tk.Frame):
         return button
 
     def entry(self, parent, variable, width=28, secret=False) -> tk.Entry:
-        return tk.Entry(parent, textvariable=variable, bg=PANEL2, fg=FG, insertbackground=FG,
-                        selectbackground=ACCENT, font=(FONT, 11), relief="flat", width=width,
+        return tk.Entry(parent, textvariable=variable, bg=INPUT_BG, fg=FG, insertbackground=FG,
+                        selectbackground=ACCENT, selectforeground=ON_ACCENT,
+                        font=(FONT, 11), relief="flat", width=width,
                         highlightthickness=1, highlightbackground=BORDER,
                         highlightcolor=ACCENT, show="●" if secret else "")
 
-    def panel(self, parent, title: str | None = None, subtitle: str | None = None, **kwargs) -> tk.Frame:
-        container = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=BORDER, **kwargs)
+    def panel(self, parent, title: str | None = None, subtitle: str | None = None, *,
+              border: str = BORDER, radius: int = 13, **kwargs) -> RoundedFrame:
+        container = RoundedFrame(parent, bg=PANEL, border=border, outer_bg=parent.cget("bg"),
+                                 radius=radius, **kwargs)
         if title:
             head = tk.Frame(container, bg=PANEL)
-            head.pack(fill="x", padx=17, pady=(13, 9))
-            self.label(head, title, 13, FG, True).pack(anchor="w")
+            head.pack(fill="x", padx=18, pady=(14, 9))
+            self.label(head, title, 12, FG, True).pack(anchor="w")
             if subtitle:
                 hint = self.label(head, subtitle, 10, MUTED, justify="left")
                 hint.pack(anchor="w", pady=(3, 0))
                 head.bind("<Configure>", lambda event: hint.configure(wraplength=max(1, event.width)))
         return container
 
-    def _build_shell(self):
-        sidebar = tk.Frame(self, bg=SIDEBAR, width=212)
+    def _build_shell(self, open_tiktok_preview):
+        sidebar = tk.Frame(self, bg=SIDEBAR, width=224)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
-        account_box = tk.Frame(sidebar, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
-        account_box.pack(fill="x", padx=12, pady=(13, 12))
+        tk.Frame(self, bg=BORDER_SOFT, width=1).pack(side="left", fill="y")
+
+        account_box = RoundedFrame(sidebar, bg=PANEL, border=BORDER, outer_bg=SIDEBAR, radius=12)
+        account_box.pack(fill="x", padx=12, pady=(14, 12))
         account_head = tk.Frame(account_box, bg=PANEL)
-        account_head.pack(fill="x", padx=(10, 6), pady=(5, 1))
-        self.label(account_head, tr('АКТИВНЫЙ TIKTOK'), 9, MUTED, True).pack(side="left")
+        account_head.pack(fill="x", padx=(11, 7), pady=(7, 3))
+        self.label(account_head, tr('АКТИВНЫЙ TIKTOK'), 8, MUTED, True).pack(side="left")
         add_account = self.button(account_head, "", self.add_profile, "ghost", glyph="plus")
         add_account.configure(padx=4, pady=3, text="")
         add_account.pack(side="right")
         bind_tooltip(add_account, tr('+  Добавить аккаунт'))
         self.profile_selector = ttk.Combobox(account_box, state="readonly", style="Profile.TCombobox", width=18)
-        self.profile_selector.pack(fill="x", padx=7, pady=(0, 7))
+        self.profile_selector.pack(fill="x", padx=8, pady=(0, 9))
         self.profile_selector.bind("<<ComboboxSelected>>", self._on_profile_selected)
+
         nav_list = tk.Frame(sidebar, bg=SIDEBAR)
         nav_list.pack(fill="x")
         nav = (
@@ -431,45 +443,50 @@ class ModernApp(InsightsMixin, tk.Frame):
             ("sync", "check"),
             ("logs", "logs"),
         )
+        self._nav_rows: dict[str, RoundedFrame] = {}
         for item in nav:
             if item is None:
-                tk.Frame(nav_list, bg=BORDER, height=1).pack(fill="x", padx=17, pady=6)
+                tk.Frame(nav_list, bg=BORDER_SOFT, height=1).pack(fill="x", padx=16, pady=6)
                 continue
             key, glyph = item
-            row = tk.Frame(nav_list, bg=SIDEBAR)
-            row.pack(fill="x", padx=(12, 9), pady=1)
+            row = RoundedFrame(nav_list, bg=SIDEBAR, border=SIDEBAR, outer_bg=SIDEBAR, radius=10)
+            row.pack(fill="x", padx=(12, 10), pady=1)
             b = tk.Button(row, text=f"  {self.titles[key][0]}", anchor="w", relief="flat",
                           borderwidth=0, bg=SIDEBAR, fg=MUTED, activebackground=NAV_HOVER,
-                          activeforeground=FG, highlightthickness=1, highlightbackground=SIDEBAR,
-                          highlightcolor=ACCENT, cursor="hand2", font=(FONT, 10), padx=10, pady=3,
+                          activeforeground=FG, highlightthickness=0,
+                          cursor="hand2", font=(FONT, 10), padx=11, pady=4,
                           command=lambda k=key: self.switch(k))
             inactive_image = icon(b, glyph, MUTED)
-            active_image = icon(b, glyph, ACCENT)
+            active_image = icon(b, glyph, ACCENT_HOVER)
             self.nav_icons[key] = (inactive_image, active_image)
             b.configure(image=inactive_image, compound="left")
-            b.bind("<Enter>", lambda _event, k=key, button=b: button.configure(bg=NAV_HOVER)
-                   if k != self.active_page else None)
-            b.bind("<Leave>", lambda _event, k=key, button=b: button.configure(bg=SIDEBAR)
-                   if k != self.active_page else None)
-            b.pack(side="left", fill="x", expand=True)
+            bind_hover_fade(b, SIDEBAR, NAV_HOVER, base_fg=MUTED, hover_fg=FG,
+                            border_widget=row, base_border=SIDEBAR, hover_border=BORDER_SOFT,
+                            active_check=lambda k=key: k == self.active_page)
+            b.pack(side="left", fill="x", expand=True, padx=1, pady=1)
             self.nav_buttons[key] = b
+            self._nav_rows[key] = row
         nav_font = tkfont.Font(self, font=(FONT, 10, "bold"))
         widest = max(nav_font.measure(button["text"]) for button in self.nav_buttons.values())
-        sidebar.configure(width=max(212, widest + 70))
+        sidebar.configure(width=max(224, widest + 74))
         self.nav_indicator = tk.Frame(nav_list, bg=ACCENT, width=3)
 
         content = tk.Frame(self, bg=BG)
         content.pack(side="left", fill="both", expand=True)
         header = tk.Frame(content, bg=BG)
-        header.pack(fill="x", padx=22, pady=(13, 11))
+        header.pack(fill="x", padx=22, pady=(14, 10))
         htxt = tk.Frame(header, bg=BG)
         htxt.pack(side="left")
-        self.header_title = self.label(htxt, tr('Главная'), 21, FG, True)
+        self.header_title = self.label(htxt, tr('Главная'), 20, FG, True)
         self.header_title.pack(anchor="w")
         self.header_sub = self.label(htxt, "", 10, MUTED, wraplength=500, justify="left")
         self.schedule_save_button = self.button(header, tr('✓  Сохранить расписание'), self.save_schedule, "primary")
         self.history_shortcut = self.button(header, tr('История публикаций'), lambda: self.switch("history"),
                                             "ghost", glyph="history")
+        self.tiktok_button = None
+        if open_tiktok_preview is not None:
+            self.tiktok_button = rounded_button(header, tr('Опубликовать в TikTok'), open_tiktok_preview,
+                                                'primary', glyph='publish')
         self.body = tk.Frame(content, bg=BG)
         self.body.pack(fill="both", expand=True, padx=22, pady=(0, 8))
         for k in self.titles:
@@ -479,7 +496,7 @@ class ModernApp(InsightsMixin, tk.Frame):
         footer = tk.Frame(content, bg=BG)
         footer.pack(fill="x", padx=22, pady=(0, 9))
         self.status_var = tk.StringVar(value=tr('●  Готов к работе'))
-        tk.Label(footer, textvariable=self.status_var, bg=BG, fg=GREEN, font=(FONT, 10)).pack(side="left")
+        tk.Label(footer, textvariable=self.status_var, bg=BG, fg=PINE_TEXT, font=(FONT, 10)).pack(side="left")
         self.workspace_var = tk.StringVar(value="")
 
     def switch(self, key: str):
@@ -497,16 +514,29 @@ class ModernApp(InsightsMixin, tk.Frame):
         else:
             self.schedule_save_button.pack_forget()
         if key == "dashboard":
-            self.history_shortcut.pack(side="right")
+            if self.tiktok_button is not None:
+                self.tiktok_button.pack(side="right")
+            self.history_shortcut.pack(side="right", padx=(0, 9) if self.tiktok_button is not None else 0)
         else:
             self.history_shortcut.pack_forget()
+            if self.tiktok_button is not None:
+                self.tiktok_button.pack_forget()
         for k, button in self.nav_buttons.items():
             active = k == key
+            if hasattr(button, '_hover_tween'):
+                button._hover_tween.cancel()
+                button._hover_tween.value = 1.0 if active else 0.0
             button.configure(bg=NAV_SELECTED if active else SIDEBAR, fg=FG if active else MUTED,
                              image=self.nav_icons[k][active], font=(FONT, 10, "bold" if active else "normal"))
+            self._nav_rows[k].set_colors(
+                bg=NAV_SELECTED if active else SIDEBAR,
+                border=ACCENT_BORDER if active else SIDEBAR,
+            )
         self.after_idle(self._move_nav_indicator, key)
         if key in ("dashboard", "history"):
             self._refresh_dashboard()
+        if key in ('dashboard', 'logs'):
+            self._refresh_reviews()
 
     def _move_nav_indicator(self, key):
         if key != self.active_page:
@@ -528,62 +558,157 @@ class ModernApp(InsightsMixin, tk.Frame):
 
     def _build_dashboard(self):
         page = self.page_map["dashboard"]
-        actions = self.panel(page, tr('Быстрые действия'))
-        actions.configure(highlightbackground="#3B3970")
-        actions.pack(fill="x", pady=(0, 13))
+
+        # Context + quick actions + WATCH bar
+        actions = self.panel(page, border=ACCENT_BORDER)
+        actions.pack(fill="x", pady=(0, 10))
+        ctx = tk.Frame(actions, bg=PANEL)
+        ctx.pack(fill="x", padx=16, pady=(11, 6))
+        self.dash_channel_pill = PillBadge(ctx, "@channel · UTC", fill=INPUT_BG, border=BORDER,
+                                           fg=FG, dot_color=ACCENT, font_size=9, padx=11, pady=4, outer_bg=PANEL)
+        self.dash_channel_pill.pack(side="left")
+        self.dash_folder_pill = PillBadge(ctx, "ready/", fill=INPUT_BG, border=BORDER,
+                                          fg=MUTED, font_size=9, bold=False, padx=11, pady=4, outer_bg=PANEL)
+        self.dash_folder_pill.pack(side="left", padx=(8, 0))
+        self.dash_watch_pill = PillBadge(ctx, "WATCH: OFF", fill=INPUT_BG, border=BORDER,
+                                         fg=MUTED, dot_color=MUTED, pulse=False,
+                                         font_size=9, padx=11, pady=4, outer_bg=PANEL)
+        self.dash_watch_pill.pack(side="right")
+
         primary = tk.Frame(actions, bg=PANEL)
-        primary.pack(fill="x", padx=16, pady=(0, 12))
-        self.add_videos_button = self.button(primary, tr('Добавить видео'), self.add_videos,
-                                             glyph="plus")
+        primary.pack(fill="x", padx=16, pady=(2, 9))
+        submission = tk.Frame(primary, bg=PANEL)
+        controls = tk.Frame(primary, bg=PANEL)
+        primary.columnconfigure(0, weight=1)
+        submission.grid(row=0, column=0, sticky='w')
+        controls.grid(row=0, column=1, sticky='e')
+        self.add_videos_button = rounded_button(submission, tr('Добавить видео'), self.add_videos,
+                                                glyph='plus', size=9, compact=True)
         self.add_videos_button.pack(side="left", padx=(0, 8))
-        self.fill_queue_button = self.button(primary, tr('Заполнить очередь'),
-                                              lambda: self.run_job("fill"), "primary", glyph="upload")
-        self.fill_queue_button.pack(side="left")
-        self.dashboard_actions = self.actions_menu(primary, (
+        self.fill_queue_button = rounded_button(submission, tr('Заполнить очередь'),
+                                                lambda: self.run_job('fill'), 'primary', glyph='upload', size=9, compact=True)
+        self.fill_queue_button.pack(side="left", padx=(0, 8))
+        self.dashboard_actions = self.actions_menu(controls, (
             (f"{tr('Заполнить очередь')} · {tr('ВСЕ АККАУНТЫ').lower()}",
              lambda: self.run_job("fill", all_accounts=True)),
             (tr('✓  Проверить'), lambda: self.run_job("check")),
             (tr('◷  Предпросмотр'), lambda: self.run_job("plan")),
             (tr('Проверить музыку'), self.open_music_check),
             (tr('▶▶  WATCH для всех'), lambda: self.start_watch(all_accounts=True)),
+            (tr('Остановить WATCH для всех'), lambda: self.stop_watch(all_accounts=True)),
             None,
             ("ready", lambda: self.open_folder("videos_folder", "ready")),
             ("scheduled", lambda: self.open_folder("scheduled_folder", "scheduled")),
             ("posted", lambda: self.open_folder("posted_folder", "posted")),
             None,
+            (tr('Очистить scheduled · выбранный профиль'), self.clear_scheduled),
+            (tr('Очистить scheduled · все профили'), lambda: self.clear_scheduled(all_profiles=True)),
+            None,
             (tr('Открыть Buffer'), lambda: webbrowser.open("https://publish.buffer.com/")),
         ))
         self.dashboard_actions.pack(side="right")
-        tk.Frame(actions, bg=BORDER, height=1).pack(fill="x", padx=16)
-        watch = tk.Frame(actions, bg=PANEL)
-        watch.pack(fill="x", padx=16, pady=8)
-        self.watch_badge = self.label(watch, tr('● WATCH ВЫКЛ'), 9, MUTED, True)
-        self.watch_badge.pack(side="left")
-        self.watch_on_btn = self.button(watch, tr('▶  Включить WATCH'), self.start_watch, "ghost", 9)
-        self.watch_off_btn = self.button(watch, tr('■  Остановить WATCH'), self.stop_watch, "danger", 9)
-        self.watch_on_btn.pack(side="right")
+        self.watch_on_btn = rounded_button(controls, tr('▶  Включить WATCH'), self.start_watch, 'pine_subtle', size=9, compact=True)
+        self.watch_off_btn = rounded_button(controls, tr('■  Остановить WATCH'), self.stop_watch, 'danger', size=9, compact=True)
+        self.watch_on_btn.pack(side="right", padx=(0, 8))
 
+        def reflow(event):
+            watch_width = max(self.watch_on_btn.winfo_reqwidth(), self.watch_off_btn.winfo_reqwidth())
+            stacked = event.width < submission.winfo_reqwidth() + watch_width + self.dashboard_actions.winfo_reqwidth() + 12
+            if int(controls.grid_info()['row']) != int(stacked):
+                controls.grid_configure(row=int(stacked), column=int(not stacked),
+                                        sticky='w' if stacked else 'e', pady=(5, 0) if stacked else 0)
+
+        primary.bind('<Configure>', reflow)
+
+        review_options = tk.Frame(actions, bg=PANEL)
+        review_options.pack(fill='x', padx=16, pady=(0, 7))
+        self._review_switch(review_options).pack(side='left')
+        review_link = rounded_button(review_options, '', lambda: self.switch('logs'), 'ghost',
+                                     size=9, compact=True)
+        review_link.configure(textvariable=self.review_count)
+        review_link.pack(side='right')
+
+        # 4 KPI Stat cards
         stats = tk.Frame(page, bg=BG)
-        stats.pack(fill="x")
+        stats.pack(fill="x", pady=(0, 10))
         self.stats = {}
-        for column, (key, title, color, glyph) in enumerate((
-            ("ready", tr('Ожидают загрузки'), ACCENT, "video"),
-            ("scheduled", tr('В очереди'), CYAN, "schedule"),
-            ("posted", tr('Опубликованы'), GREEN, "check"),
-            ("history", tr('В истории'), YELLOW, "history"),
+        for column, (key, title, color, glyph, badge_bg, badge_border, card_border) in enumerate((
+            ("ready", tr('Ожидают загрузки'), ACCENT, "video", ACCENT_TINT, ACCENT_BORDER, BORDER),
+            ("scheduled", tr('В очереди'), PINE_TEXT, "schedule", PINE_TINT, PINE_BORDER, PINE_BORDER),
+            ("posted", tr('Опубликованы'), GREEN, "check", PINE_TINT, BORDER, BORDER),
+            ("history", tr('В истории'), YELLOW, "history", PANEL2, BORDER, BORDER),
         )):
-            card = self.panel(stats)
+            card = self.panel(stats, border=card_border, radius=12)
             card.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
             stats.columnconfigure(column, weight=1, uniform="stats")
-            badge = tk.Label(card, bg=PANEL2, padx=6, pady=6)
-            badge.icon = icon(badge, glyph, color, size=16)
-            badge.configure(image=badge.icon)
-            badge.pack(anchor="w", padx=12, pady=(12, 2))
+            top_row = tk.Frame(card, bg=PANEL)
+            top_row.pack(fill="x", padx=12, pady=(10, 2))
+            badge = RoundedFrame(top_row, bg=badge_bg, border=badge_border, outer_bg=PANEL, radius=8)
+            badge.pack(side="left")
+            icon_lbl = tk.Label(badge, bg=badge_bg, padx=6, pady=5)
+            icon_lbl.icon = icon(icon_lbl, glyph, color, size=15)
+            icon_lbl.configure(image=icon_lbl.icon)
+            icon_lbl.pack()
             value = tk.StringVar(value="—")
-            tk.Label(card, textvariable=value, fg=FG, bg=PANEL,
-                     font=(FONT, 22, "bold")).pack(anchor="w", padx=12)
-            self.label(card, title, 9, MUTED, wraplength=120, justify="left").pack(anchor="w", padx=12, pady=(1, 12))
+            tk.Label(top_row, textvariable=value, fg=FG, bg=PANEL,
+                     font=(FONT, 20, "bold")).pack(side="right")
+            self.label(card, title, 9, MUTED, wraplength=140, justify="left").pack(anchor="w", padx=12, pady=(2, 10))
             self.stats[key] = value
+
+        actions = [(label, kind, (lambda url=url: webbrowser.open(url)) if url else None)
+                   for label, kind, url in PIPELINE_LINKS]
+        self.pipeline_bar = PipelineBar(page, actions, outer_bg=BG)
+        self.pipeline_bar.pack(side='bottom', fill='x')
+        showcase = tk.Frame(page, bg=BG)
+        showcase.pack(fill="both", expand=True, pady=(0, 10))
+        showcase.columnconfigure(0, weight=6, uniform="dash")
+        showcase.columnconfigure(1, weight=4, uniform="dash")
+        showcase.rowconfigure(0, weight=1)
+
+        self.dash_queue_card = self.panel(showcase, border=BORDER, radius=13)
+        self.dash_queue_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        q_head = tk.Frame(self.dash_queue_card, bg=PANEL)
+        q_head.pack(fill="x", padx=16, pady=(12, 8))
+        self.label(q_head, tr('Очередь'), 12, FG, True).pack(side="left")
+        self.dash_queue_pill = PillBadge(q_head, tr('Ожидание'), fill=PINE_TINT, border=PINE_BORDER,
+                                         fg=PINE_TEXT, font_size=8, padx=10, pady=4, outer_bg=PANEL)
+        self.dash_queue_pill.pack(side="right")
+        self.dash_remove_button = rounded_button(q_head, tr('Убрать'), self._remove_selected_ready,
+                                                 'ghost', size=9, compact=True)
+        self.dash_remove_button.pack(side='right', padx=(0, 6))
+        self.dash_remove_button.state(['disabled'])
+        self.dash_drop_enabled = accept_file_drops(self.dash_queue_card, self._drop_ready_videos)
+        if self.dash_drop_enabled:
+            drop_hint = RoundedFrame(self.dash_queue_card, bg=ACCENT_TINT, border=ACCENT_BORDER,
+                                     outer_bg=PANEL, radius=10)
+            drop_hint.pack(fill="x", padx=16, pady=(0, 6))
+            self.label(drop_hint, tr('Перетащи сюда видео для выбранного аккаунта'), 9, FG).pack(padx=7, pady=6)
+        queue_body = tk.Frame(self.dash_queue_card, bg=PANEL)
+        queue_body.pack(fill='both', expand=True, padx=16, pady=(0, 12))
+        self.dash_queue_list = CardList(queue_body, columns=('video', 'status'), tags=('status',),
+                                        height=3, empty_text=tr('В очереди нет видео'))
+        self.dash_queue_list.tag_configure('scheduled', foreground=PINE_TEXT)
+        self.dash_queue_list.tag_configure('conflict', foreground=RED)
+        self.dash_queue_list.tag_configure('held', foreground=YELLOW)
+        self.dash_queue_list.tag_configure('original', foreground=MUTED)
+        queue_scroll = ttk.Scrollbar(queue_body, orient='vertical', command=self.dash_queue_list.yview)
+        queue_scroll.pack(side='right', fill='y')
+        self.dash_queue_list.configure(yscrollcommand=queue_scroll.set)
+        self.dash_queue_list.pack(side='left', fill='both', expand=True)
+        self.dash_queue_list.bind('<<TreeviewSelect>>', self._update_ready_remove_button)
+        self.dash_queue_list.bind('<Delete>', self._remove_selected_ready)
+
+        recent_card = self.panel(showcase, border=BORDER, radius=13)
+        recent_card.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
+        self.label(recent_card, tr('Последние публикации'), 12, FG, True).pack(anchor="w", padx=16, pady=(12, 0))
+        self.label(recent_card, tr('Все аккаунты'), 9, MUTED).pack(anchor="w", padx=16, pady=(2, 6))
+        self.dash_recent = CardList(recent_card, columns=('video', 'account'), title='video',
+                                    detail=('account',), selectmode='none', height=4,
+                                    empty_text=tr('Пока нет публикаций'))
+        recent_scroll = ttk.Scrollbar(recent_card, orient='vertical', command=self.dash_recent.yview)
+        recent_scroll.pack(side='right', fill='y', padx=(0, 9), pady=(0, 10))
+        self.dash_recent.configure(yscrollcommand=recent_scroll.set)
+        self.dash_recent.pack(fill="both", expand=True, padx=(16, 0), pady=(0, 10))
 
     def _build_history(self):
         history = self.panel(self.page_map["history"])
@@ -608,36 +733,22 @@ class ModernApp(InsightsMixin, tk.Frame):
         table = tk.Frame(history, bg=PANEL)
         table.pack(fill="both", expand=True, padx=12, pady=(0, 10))
         self.history_columns = (
-            ("file", tr('ИМЯ ФАЙЛА'), 221, "w"),
-            ("status", tr('СТАТУС'), 170, "w"),
-            ("due", tr('ПУБЛИКАЦИЯ'), 154, "w"),
-            ("part", tr('ЧАСТЬ'), 62, "center"),
+            ("file", tr('ИМЯ ФАЙЛА')), ("status", tr('СТАТУС')),
+            ("due", tr('ПУБЛИКАЦИЯ')), ("part", tr('ЧАСТЬ')),
         )
-        self.queue_tree = ttk.Treeview(table, columns=[column[0] for column in self.history_columns],
-                                       show="headings", style="History.Modern.Treeview", height=8)
-        for col, title, width, anchor in self.history_columns:
+        self.queue_tree = CardList(table, columns=[column[0] for column in self.history_columns],
+                                   title='file', detail=('due',), tags=('status',), metrics=('part',),
+                                   selectmode='extended', height=5, title_lines=2, empty_text='')
+        for col, title in self.history_columns:
             self.queue_tree.heading(col, text=title)
-            self.queue_tree.column(col, width=width, minwidth=145 if col == "file" else 60,
-                                   anchor=anchor, stretch=col == "file")
         vertical = ttk.Scrollbar(table, orient="vertical", command=self.queue_tree.yview)
-        horizontal = ttk.Scrollbar(table, orient="horizontal", command=self.queue_tree.xview)
-
-        def scroll_horizontal(first, last):
-            horizontal.set(first, last)
-            if float(first) > 0 or float(last) < 1:
-                horizontal.grid(row=1, column=0, sticky="ew")
-            else:
-                horizontal.grid_remove()
-
-        self.queue_tree.configure(yscrollcommand=vertical.set, xscrollcommand=scroll_horizontal)
+        self.queue_tree.configure(yscrollcommand=vertical.set)
         table.columnconfigure(0, weight=1)
         table.rowconfigure(0, weight=1)
         self.queue_tree.grid(row=0, column=0, sticky="nsew")
         vertical.grid(row=0, column=1, sticky="ns")
         self.history_empty = self.label(table, tr('Нет записей'), 11, MUTED)
         self.history_empty.place(relx=.5, rely=.5, anchor="center")
-        self.queue_tree.tag_configure("even", background=PANEL)
-        self.queue_tree.tag_configure("odd", background="#19233A")
         self.queue_tree.bind("<<TreeviewSelect>>", self._update_history_selection)
         self.queue_tree.bind("<Double-1>", self._open_history_row)
         self.queue_tree.bind("<Return>", self._open_history_row)
@@ -669,7 +780,7 @@ class ModernApp(InsightsMixin, tk.Frame):
         scroll = ttk.Scrollbar(body, orient="vertical", command=details.yview)
         details.configure(yscrollcommand=scroll.set)
         details.tag_configure("heading", foreground=MUTED, font=(FONT, 9, "bold"))
-        for index, ((_, title, _, _), value) in enumerate(zip(self.history_columns, values, strict=True)):
+        for index, ((_, title), value) in enumerate(zip(self.history_columns, values, strict=True)):
             details.insert("end", title + "\n", "heading")
             details.insert("end", f"{value or '—'}\n" + ("\n" if index == 0 else ""))
         details.configure(state="disabled")
@@ -727,11 +838,9 @@ class ModernApp(InsightsMixin, tk.Frame):
         self.button(operations, tr('✎ Изменить'), self.edit_window, size=9).pack(fill="x", pady=(0, 4))
         self.button(operations, tr('− Удалить'), lambda: self.remove_selected(self.windows_tree),
                     "danger", 9).pack(fill="x")
-        self.windows_tree = ttk.Treeview(rows, columns=("start", "end"), show="headings", style="Modern.Treeview", height=3)
+        self.windows_tree = CardList(rows, columns=("start", "end"), title='start', detail=('end',), height=3)
         self.windows_tree.heading("start", text=tr('НАЧАЛО'))
         self.windows_tree.heading("end", text=tr('КОНЕЦ'))
-        self.windows_tree.column("start", width=160, anchor="center")
-        self.windows_tree.column("end", width=160, anchor="center")
         scroll = ttk.Scrollbar(rows, orient="vertical", command=self.windows_tree.yview)
         self.windows_tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
@@ -750,10 +859,9 @@ class ModernApp(InsightsMixin, tk.Frame):
         table = tk.Frame(table_panel, bg=PANEL)
         table.pack(fill="both", expand=True, padx=20, pady=(0, 15))
         keys = ("from", "to", "season", "episode")
-        self.episode_tree = ttk.Treeview(table, columns=keys, show="headings", style="Modern.Treeview")
+        self.episode_tree = CardList(table, columns=keys, title='season', metrics=('from', 'to', 'episode'))
         for k, title in zip(keys, (tr('С ЧАСТИ'), tr('ПО ЧАСТЬ'), tr('СЕЗОН'), tr('СЕРИЯ'))):
             self.episode_tree.heading(k, text=title)
-            self.episode_tree.column(k, anchor="center", minwidth=80)
         scroll = ttk.Scrollbar(table, orient="vertical", command=self.episode_tree.yview)
         self.episode_tree.configure(yscrollcommand=scroll.set)
         self.episode_tree.pack(side="left", fill="both", expand=True)
@@ -787,12 +895,14 @@ class ModernApp(InsightsMixin, tk.Frame):
         wrap.grid_columnconfigure(1, weight=1, uniform="editor")
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         right.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-        self.caption_box = tk.Text(left, bg=PANEL2, fg=FG, insertbackground=FG,
-                                   highlightthickness=1, highlightbackground=BORDER, relief="flat",
+        self.caption_box = tk.Text(left, bg=INPUT_BG, fg=FG, insertbackground=FG,
+                                   highlightthickness=1, highlightbackground=BORDER,
+                                   highlightcolor=ACCENT, relief="flat",
                                    font=(MONO, 11), wrap="word", width=1, padx=13, pady=13, undo=True)
         self.caption_box.pack(fill="both", expand=True, padx=18, pady=(0, 18))
-        self.tags_box = tk.Text(right, bg=PANEL2, fg=FG, insertbackground=FG,
-                                highlightthickness=1, highlightbackground=BORDER, relief="flat",
+        self.tags_box = tk.Text(right, bg=INPUT_BG, fg=FG, insertbackground=FG,
+                                highlightthickness=1, highlightbackground=BORDER,
+                                highlightcolor=ACCENT, relief="flat",
                                 font=(MONO, 11), wrap="word", width=1, padx=13, pady=13, undo=True)
         self.tags_box.pack(fill="both", expand=True, padx=18, pady=(0, 18))
 
@@ -820,15 +930,21 @@ class ModernApp(InsightsMixin, tk.Frame):
                 self.env_help_buttons[key] = help_button
         form.columnconfigure(1, weight=1)
         self.show_secret = tk.BooleanVar(value=False)
-        cb = tk.Checkbutton(form, text=tr('Показать ключи'), variable=self.show_secret, command=self._toggle_secrets,
-                            bg=PANEL, fg=MUTED, selectcolor=PANEL2, activebackground=PANEL,
-                            activeforeground=FG, font=(FONT, 10))
+        off_sw, on_sw = toggle_icons(form, outer_bg=PANEL, accent=PINE)
+        cb = tk.Checkbutton(form, text=f"  {tr('Показать ключи')}", variable=self.show_secret, command=self._toggle_secrets,
+                            image=off_sw, selectimage=on_sw, indicatoron=False, compound="left",
+                            bg=PANEL, fg=MUTED, selectcolor=PANEL, activebackground=PANEL,
+                            activeforeground=FG, bd=0, relief="flat", overrelief="flat",
+                            highlightthickness=0, cursor="hand2", font=(FONT, 10))
+        cb._toggle_imgs = (off_sw, on_sw)
         cb.grid(row=len(ENV_KEYS), column=1, sticky="w", padx=(18, 0), pady=(10, 0))
         buttons = tk.Frame(page, bg=BG)
         buttons.pack(fill="x")
         self.button(buttons, tr('✓  Сохранить подключения'), self.save_connections, "primary").pack(side="left", padx=(0, 9))
         self.button(buttons, tr('↻  Проверить подключения'), lambda: self.run_job("check")).pack(side="left")
-        self.button(buttons, tr('⌁  Открыть .env'), self.open_credentials, "ghost").pack(side="right")
+        self.credentials_notice = tk.StringVar()
+        self.label(page, "", 10, MUTED, textvariable=self.credentials_notice, justify='left',
+                   wraplength=620).pack(anchor='w', pady=(10, 0))
 
     def _build_logs(self):
         page = self.page_map["logs"]
@@ -842,24 +958,192 @@ class ModernApp(InsightsMixin, tk.Frame):
         self.button(wb, tr('⇄  Подключить папку'), self.change_workspace, "normal", 9).pack(side="left", padx=(0, 8))
         self.button(wb, tr('↗  Перенести на другой диск'), self.migrate_workspace, "primary", 9).pack(side="left")
 
-        p = self.panel(page, tr('Журнал'))
+        p = self.panel(page)
         p.pack(fill="both", expand=True)
         bar = tk.Frame(p, bg=PANEL)
-        bar.pack(fill="x", padx=17, pady=(0, 8))
-        self.button(bar, tr('Очистить экран'), lambda: self.log_box.delete("1.0", "end"), "ghost", 9).pack(side="left", padx=(0, 8))
-        self.button(bar, tr('Копировать'), self.copy_logs, "ghost", 9).pack(side="left", padx=(0, 8))
-        self.music_cancel_button = self.button(bar, tr('Отменить проверку музыки'), self.music_stop.set, "danger", 9)
-        log_area = tk.Frame(p, bg=PANEL)
-        log_area.pack(fill="both", expand=True, padx=17, pady=(0, 11))
-        self.log_box = tk.Text(log_area, bg="#0C1423", fg="#CEDAF1", insertbackground=FG,
-                               selectbackground="#44518B", highlightthickness=1,
-                               highlightbackground=BORDER, relief="flat", wrap="word",
-                               font=(MONO, 10), padx=14, pady=14, state="disabled")
-        scroll = ttk.Scrollbar(log_area, orient="vertical", command=self.log_box.yview)
-        self.log_box.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.log_box.pack(fill="both", expand=True)
-        self.append_log(tr('{0} {1} запущен. Каждый аккаунт имеет собственные видео и историю.\n').format(PRODUCT_NAME, VERSION))
+        bar.pack(fill="x", padx=17, pady=(12, 9))
+        self.label(bar, tr('Журнал'), 12, FG, True).pack(side='left')
+        review_controls = tk.Frame(p, bg=PANEL)
+        review_controls.pack(fill='x', padx=17, pady=(0, 7))
+        self._review_switch(review_controls).pack(side='left')
+        self.journal = WatchJournal(p)
+        self.journal.pack(fill='both', expand=True, padx=17, pady=(0, 11))
+        copy = rounded_button(bar, tr('Копировать'), self.copy_logs, 'normal', size=9, compact=True)
+        copy.pack(side='right')
+        bind_tooltip(copy, tr('Копировать журнал целиком'))
+        rounded_button(bar, tr('Очистить экран'), self.journal.clear, 'ghost', size=9, compact=True).pack(
+            side='right', padx=6,
+        )
+        self.music_cancel_button = rounded_button(
+            bar, tr('Отменить проверку музыки'), self.music_stop.set, 'danger', size=9, compact=True,
+        )
+        self.append_log(tr('{0} {1} запущен. Каждый аккаунт имеет собственные видео и историю.\n').format(PRODUCT_NAME, DISPLAY_VERSION))
+
+    def _review_switch(self, parent):
+        toggle = switch_button(parent, tr('Требовать одобрение перед отправкой'), self.review_enabled,
+                               self._toggle_review)
+        bind_tooltip(toggle, tr('WATCH и заполнение очереди сначала готовят черновики в журнале.'))
+        return toggle
+
+    def _toggle_review(self):
+        requested = bool(self.review_enabled.get())
+        if self.migrating:
+            self.review_enabled.set(not requested)
+            self.status_var.set(tr('Сначала дождись текущей операции.'))
+            return
+        try:
+            self.review_queue.set_enabled(requested)
+        except (ReviewError, OSError) as error:
+            self.review_enabled.set(not requested)
+            messagebox.showerror(tr('Одобрение публикации'), bot.redact(error), parent=self)
+            return
+        self._refresh_reviews()
+        self.checkpoint_watch()
+
+    def _refresh_reviews(self):
+        try:
+            enabled = self.review_queue.enabled()
+            pending = self.review_queue.list()
+        except (ReviewError, OSError) as error:
+            self.status_var.set(bot.redact(error))
+            return
+        self.review_enabled.set(enabled)
+        self.review_count.set(tr('На одобрении · {0}').format(len(pending)))
+        details = []
+        for item in pending:
+            try:
+                local = item.due_at.astimezone(ZoneInfo(item.timezone))
+                detail = local.strftime('%d.%m  %H:%M')
+            except (TypeError, ValueError, KeyError, OSError, OverflowError):
+                detail = item.due_at.strftime('%d.%m  %H:%M UTC')
+            details.append((item.profile_id, item.id, item.filename, detail))
+        self.journal.set_pending(details, self.open_review, self._remove_pending_review)
+
+    def _selected_ready_video(self):
+        selected = self.dash_queue_list.selection()
+        if selected:
+            return self._dash_ready_paths.get(selected[0])
+        return None
+
+    def _update_ready_remove_button(self, _event=None):
+        self.dash_remove_button.state(['!disabled'] if self._selected_ready_video() else ['disabled'])
+
+    def _remove_selected_ready(self, _event=None):
+        video = self._selected_ready_video()
+        if video is not None:
+            try:
+                selection = portfolio.ReadyRemoval(self.store.selected().id, video.name, video.parent.resolve(),
+                                                   identity=portfolio.ready_file_identity(video))
+            except (OSError, RuntimeError) as error:
+                messagebox.showerror(tr('Убрать из очереди'), bot.redact(error), parent=self)
+                self._refresh_dashboard()
+            else:
+                self._request_ready_removal(selection)
+        return 'break'
+
+    def _remove_pending_review(self, profile_id, item_id):
+        try:
+            item = self.review_queue.get(profile_id, item_id)
+            folder, _, _ = self.store.check_folders_unique()[profile_id]
+        except (OSError, ValueError, RuntimeError) as error:
+            messagebox.showerror(tr('Убрать из очереди'), bot.redact(error), parent=self)
+            self._refresh_reviews()
+            return
+        self._request_ready_removal(portfolio.ReadyRemoval(profile_id, item.filename, folder, item_id=item.id))
+
+    def _request_ready_removal(self, selection):
+        title = tr('Убрать из очереди')
+        if self.migrating or (self.worker and self.worker.is_alive()):
+            messagebox.showwarning(title, tr('Сначала дождись текущей операции.'), parent=self)
+            return
+        workspace = self.workspace_dir
+        profile = self.store.get(selection.profile_id)
+        prompt = tr('Убрать «{0}» из очереди аккаунта «{1}»?\n\nФайл из ready будет перемещён в папку removed внутри ready. Если видео ждёт одобрения, черновик тоже будет убран.')
+        if not messagebox.askyesno(title, prompt.format(selection.filename, profile.name), parent=self):
+            return
+        if self.workspace_dir != workspace:
+            return
+
+        def complete(error):
+            self.messages.put(('ready_removal_done', (profile.name, selection.filename, error)))
+
+        if self.watch_worker and self.watch_worker.is_alive():
+            with self._watch_review_lock:
+                requests = self.watch_review_requests
+                if requests is None or self.watch_stop.is_set():
+                    complete(tr('WATCH остановлен. Повтори удаление видео.'))
+                    return
+                requests.put(portfolio.RemovalRequest(selection, complete))
+        else:
+            def work():
+                try:
+                    portfolio.remove_ready_video(workspace, selection)
+                except Exception as error:
+                    complete(bot.redact(error) or tr('Не удалось убрать видео из очереди.'))
+                else:
+                    complete(None)
+
+            self.worker = threading.Thread(target=work, name='jetvideo-remove-ready', daemon=True)
+            self.worker.start()
+        self.status_var.set(tr('Убираю видео из очереди…'))
+
+    def open_review(self, profile_id, item_id):
+        if self.migrating:
+            self.status_var.set(tr('Сначала дождись текущей операции.'))
+            return
+        workspace = self.workspace_dir
+        reviews = self.review_queue
+        try:
+            item = reviews.get(profile_id, item_id)
+            video = portfolio.review_video_path(workspace, profile_id, item_id)
+            profile = self.store.get(profile_id)
+        except (OSError, ValueError, RuntimeError) as error:
+            messagebox.showerror(tr('Одобрение публикации'), bot.redact(error), parent=self)
+            self._refresh_reviews()
+            return
+
+        def save(caption, due_at):
+            reviews.save(profile_id, item_id, caption, due_at)
+            self._refresh_reviews()
+
+        try:
+            zone = ZoneInfo(item.timezone)
+        except (KeyError, TypeError, ValueError, OSError):
+            messagebox.showerror(tr('Одобрение публикации'),
+                                 tr('Неизвестный часовой пояс: {0}. Укажи IANA-имя, например Europe/Kyiv.').format(item.timezone),
+                                 parent=self)
+            return
+        return PublicationReviewDialog(
+            self, item, video, profile.name, save,
+            lambda dialog, caption, due_at: self._approve_review(dialog, profile_id, item_id, caption, due_at),
+            zone=zone,
+        )
+
+    def _approve_review(self, dialog, profile_id, item_id, caption, due_at):
+        def complete(error):
+            self.messages.put(('review_done', (dialog, bot.redact(error) if error else None)))
+
+        if self.watch_worker and self.watch_worker.is_alive():
+            with self._watch_review_lock:
+                requests = self.watch_review_requests
+                if requests is None or self.watch_stop.is_set():
+                    raise ValueError(tr('Дождись остановки WATCH и повтори отправку.'))
+                requests.put(ApprovalRequest(profile_id, item_id, caption, due_at, complete))
+            return
+        if self._busy_changing_workspace():
+            raise ValueError(tr('Сначала дождись текущей операции.'))
+        workspace = self.workspace_dir
+
+        def work():
+            try:
+                portfolio.approve_pending(workspace, profile_id, item_id, caption, due_at)
+            except Exception as error:
+                complete(str(error) or tr('Не удалось одобрить видео.'))
+            else:
+                complete(None)
+
+        self.worker = threading.Thread(target=work, name='jetvideo-approve-publication', daemon=True)
+        self.worker.start()
 
     def _build_accounts(self):
         page = self.page_map['accounts']
@@ -880,14 +1164,14 @@ class ModernApp(InsightsMixin, tk.Frame):
         panel.pack(fill='both', expand=True)
         table = tk.Frame(panel, bg=PANEL)
         table.pack(fill='both', expand=True, padx=12, pady=12)
-        self.accounts_tree = ttk.Treeview(table, columns=('name', 'channel', 'status', 'ready', 'queued', 'posted'),
-                                          show='headings', style='Modern.Treeview', height=5)
-        for key, title, width in [
-            ('name', tr('ПРОФИЛЬ'), 145), ('channel', 'TIKTOK / BUFFER', 135), ('status', tr('СОСТОЯНИЕ'), 100),
-            ('ready', 'READY', 59), ('queued', tr('В ОЧЕРЕДИ'), 89), ('posted', 'POSTED', 64)
+        self.accounts_tree = CardList(table, columns=('name', 'channel', 'status', 'ready', 'queued', 'posted'),
+                                      title='name', detail=('channel',), tags=('status',),
+                                      metrics=('ready', 'queued', 'posted'))
+        for key, title in [
+            ('name', tr('ПРОФИЛЬ')), ('channel', 'TIKTOK / BUFFER'), ('status', tr('СОСТОЯНИЕ')),
+            ('ready', 'READY'), ('queued', tr('В ОЧЕРЕДИ')), ('posted', 'POSTED'),
         ]:
             self.accounts_tree.heading(key, text=title)
-            self.accounts_tree.column(key, width=width, minwidth=50, anchor='w' if key in ('name', 'channel', 'status') else 'center')
         sb = ttk.Scrollbar(table, orient='vertical', command=self.accounts_tree.yview)
         self.accounts_tree.configure(yscrollcommand=sb.set)
         sb.pack(side='right', fill='y')
@@ -963,6 +1247,8 @@ class ModernApp(InsightsMixin, tk.Frame):
         wanted = saved_selection[0] if saved_selection else selected
         for item in self.accounts_tree.get_children():
             self.accounts_tree.delete(item)
+        journal_accounts = []
+        journal_activity = []
         for p in profiles:
             cfg = read_json(p.root / 'config.json', {})
             state = read_json(p.root / 'state.json', {'items': {}})
@@ -970,17 +1256,31 @@ class ModernApp(InsightsMixin, tk.Frame):
             ready = p.root / cfg.get('videos_folder', 'ready')
             if not ready.is_absolute():
                 ready = p.root / ready
-            ready_count = len(bot.list_videos(ready))
+            ready_count = len(bot.list_videos(ready, include_originals=True))
+            queued = sum(1 for v in items.values() if v.get('status') in ('scheduled', 'sending'))
+            published = [v for v in items.values() if v.get('status') in ('sent', 'posted') and v.get('filename')]
+            channel = str(cfg.get('target_tiktok_channel') or '').lstrip('@')
+            if p.active:
+                try:
+                    capacity = int(cfg.get('max_queue_posts', 10))
+                except (ValueError, TypeError):
+                    capacity = None
+                recent = sorted(published, key=self._publication_time, reverse=True)[:2]
+                journal_accounts.append((p.id, p.name, f'@{channel}' if channel else ''))
+                journal_activity.append((p.id, queued, capacity, tuple(v['filename'] for v in recent)))
             self.accounts_tree.insert('', 'end', iid=p.id, values=(
                 p.name + ('  ●' if p.id == selected else ''),
-                ('@' + str(cfg['target_tiktok_channel']) if cfg.get('target_tiktok_channel') else tr('Не привязан')),
-                tr('Активен') if p.active else tr('В архиве'),
+                f'@{channel}' if channel else tr('Не привязан'),
+                'WATCH: ON' if p.id in self.watching_ids() else (tr('Активен') if p.active else tr('В архиве')),
                 ready_count,
-                sum(1 for v in items.values() if v.get('status') in ('scheduled', 'sending')),
+                queued,
                 sum(1 for v in items.values() if v.get('status') == 'sent'),
             ), tags=('even' if profiles.index(p) % 2 == 0 else 'odd',))
         if wanted in self.accounts_tree.get_children():
             self.accounts_tree.selection_set(wanted)
+        self.journal.set_accounts(journal_accounts)
+        self.journal.set_activity(journal_activity)
+        self._refresh_reviews()
 
     def _selected_account_id(self):
         sel = self.accounts_tree.selection()
@@ -1007,7 +1307,11 @@ class ModernApp(InsightsMixin, tk.Frame):
         saved_tags = [row for row in cfg.get('hashtag_sets', []) if row]
         if captions != cfg.get('caption_templates', []) or tags != saved_tags:
             return True
-        return any(var.get().strip() != parse_env(self.workspace_dir / '.env').get(key, '') for key, var in self.env_vars.items())
+        try:
+            credentials = parse_env(self.workspace_dir / '.env')
+        except CredentialError:
+            credentials = {}
+        return any(var.get().strip() != credentials.get(key, '') for key, var in self.env_vars.items())
 
     def switch_profile(self, profile_id: str):
         if profile_id == self.store.selected().id:
@@ -1043,13 +1347,18 @@ class ModernApp(InsightsMixin, tk.Frame):
         self.switch_profile(self._selected_account_id())
 
     def _fetch_buffer_channels(self, dialog, channel_combo, entries, channel_cache, info_label):
-        if not parse_env(self.workspace_dir / '.env').get('BUFFER_API_KEY'):
+        try:
+            key = parse_env(self.workspace_dir / '.env').get('BUFFER_API_KEY')
+        except CredentialError as exc:
+            messagebox.showerror(tr('Подключения'), str(exc), parent=dialog)
+            return
+        if not key:
             messagebox.showwarning(tr('Нет ключа Buffer'), tr('Сначала открой «Подключения» и сохрани Buffer API Key.'), parent=dialog)
             return
         info_label.configure(text=tr('Загружаю TikTok-каналы из Buffer…'), fg=YELLOW)
         def worker():
             try:
-                client = bot.BufferClient(parse_env(self.workspace_dir / '.env')['BUFFER_API_KEY'])
+                client = bot.BufferClient(key)
                 options = []
                 for org in client.organizations():
                     for chan in client.channels(org['id']):
@@ -1219,7 +1528,16 @@ class ModernApp(InsightsMixin, tk.Frame):
         self.caption_box.insert("1.0", "\n---\n".join(self.config_data.get("caption_templates", [])))
         self.tags_box.delete("1.0", "end")
         self.tags_box.insert("1.0", "\n".join(" ".join(tags) for tags in self.config_data.get("hashtag_sets", [])))
-        env = parse_env(self.workspace_dir / ".env")
+        env_path = self.workspace_dir / '.env'
+        env = {}
+        self._credentials_locked = False
+        self._set_credentials_notice()
+        try:
+            env = parse_env(env_path)
+            protect_legacy_env(env_path)
+        except (OSError, CredentialError, WorkspaceBusy) as exc:
+            self._credentials_locked = isinstance(exc, LockedCredentials)
+            self.credentials_notice.set(str(exc))
         for key, var in self.env_vars.items():
             var.set(env.get(key, ""))
         self.workspace_var.set(f"{self.store.selected().name}  •  {self.root_dir}")
@@ -1233,6 +1551,46 @@ class ModernApp(InsightsMixin, tk.Frame):
         f = self._folder(config_key, fallback)
         f.mkdir(parents=True, exist_ok=True)
         reveal(f)
+
+    def clear_scheduled(self, all_profiles: bool = False):
+        if self._busy_changing_workspace():
+            return
+        title = tr('Очистить scheduled')
+        workspace = self.workspace_dir
+        try:
+            store = ProfileStore(workspace)
+            profiles = store.list() if all_profiles else [store.get(self.store.selected().id)]
+            folders = portfolio.scheduled_folders(store, [p.id for p in profiles])
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            messagebox.showerror(title, str(exc), parent=self)
+            return
+
+        locations = '\n'.join(f'{p.name}: {folders[p.id]}' for p in profiles)
+        if not messagebox.askyesno(
+            title,
+            tr('Безвозвратно удалить локальные файлы из этих папок?\n\n{0}\n\n'
+               'Удаляются только файлы верхнего уровня. Записи в Buffer и история JetVideo хранятся отдельно. '
+               'Вернуть удалённые копии в ready из scheduled будет невозможно.').format(locations),
+            default=messagebox.NO,
+            parent=self,
+        ):
+            return
+        self.switch('logs')
+        self.status_var.set(tr('Очистка scheduled…'))
+        self.append_log(f'\n{title}\n{locations}\n')
+
+        def work():
+            try:
+                removed, errors = portfolio.clear_scheduled_files(workspace, folders)
+                summary = tr('Файлов удалено: {0}.').format(removed)
+                if errors:
+                    summary += '\n' + tr('Ошибки удаления:\n') + '\n'.join(errors)
+                self.messages.put(('done', ('clear_scheduled', summary, bool(errors))))
+            except Exception as exc:
+                self.messages.put(('done', ('clear_scheduled', str(exc), True)))
+
+        self.worker = threading.Thread(target=work, name='jojo-clear-scheduled', daemon=True)
+        self.worker.start()
 
     def _choose_video_targets(self):
         profiles = self.store.list(active_only=True)
@@ -1278,18 +1636,35 @@ class ModernApp(InsightsMixin, tk.Frame):
             return
         paths = filedialog.askopenfilenames(title=tr('Выбери нарезки для TikTok'),
                 filetypes=[(tr('Видео'), '*.mp4 *.mov *.webm'), (tr('Все файлы'), '*.*')], parent=self)
-        if not paths:
+        if paths:
+            self._import_videos(paths, targets)
+
+    def _drop_ready_videos(self, paths):
+        if self.active_page != 'dashboard' or not self.dash_queue_card.winfo_viewable():
             return
+        if self.migrating or (self.worker and self.worker.is_alive()):
+            self.status_var.set(tr('Дождись завершения текущего действия и перетащи видео снова.'))
+            return
+        try:
+            self._import_videos(paths, [self.store.selected()], from_drop=True)
+        except (OSError, ValueError) as exc:
+            self.status_var.set(tr('●  Есть ошибки импорта'))
+            self.append_log(tr('Ошибки копирования:\n') + str(exc) + '\n')
+
+    def _import_videos(self, paths, targets, *, from_drop=False):
         valid = []
         ignored = []
         for path in paths:
             src = Path(path)
-            if src.suffix.lower() in VIDEO_EXTS:
+            if src.suffix.lower() in VIDEO_EXTS and src.is_file():
                 valid.append(src)
             else:
                 ignored.append(src.name)
         if not valid:
-            messagebox.showwarning(tr('Видео'), tr('Выбери MP4, MOV или WebM.'), parent=self)
+            if from_drop:
+                self.status_var.set(tr('Выбери MP4, MOV или WebM.'))
+            else:
+                messagebox.showwarning(tr('Видео'), tr('Выбери MP4, MOV или WebM.'), parent=self)
             return
         jobs = []
         existing = []
@@ -1300,19 +1675,27 @@ class ModernApp(InsightsMixin, tk.Frame):
             for src in valid:
                 dst = folder / src.name
                 if src.resolve() == dst.resolve():
+                    if from_drop:
+                        ignored.append(src.name)
                     continue
                 job = CopyJob(src, dst, profile.name)
                 (existing if dst.exists() else jobs).append(job)
         overwrite = False
-        if existing:
+        if from_drop:
+            ignored.extend(job.destination.name for job in existing)
+        elif existing:
             names = '\n'.join(f'{job.profile_name}: {job.destination.name}' for job in existing[:7])
             overwrite = messagebox.askyesno(tr('Заменить совпадающие файлы?'),
                 tr('У некоторых профилей файлы уже есть:\n\n') + names +
                 ('\n…' if len(existing) > 7 else '') + tr('\n\nЗаменить существующие?'), parent=self)
         if not jobs and not overwrite:
-            self.append_log(tr('Новых файлов для копирования нет.\n'))
+            notice = tr('Новых файлов для копирования нет.\n')
+            self.append_log(notice)
+            if from_drop:
+                self.status_var.set(notice.strip())
             return
-        self.switch('logs')
+        if not from_drop:
+            self.switch('logs')
         self.status_var.set(tr('●  Копирование видео в профили…'))
         plan = HandoffPlan(jobs, existing, [], [])
 
@@ -1342,23 +1725,25 @@ class ModernApp(InsightsMixin, tk.Frame):
         if rows != self._visible_history:
             tree = self.queue_tree
             old_items = tree.get_children()
-            anchor = None
-            if old_items and not reset_scroll:
-                first = min(len(old_items) - 1, round(tree.yview()[0] * len(old_items)))
-                anchor = old_items[first]
-            selected = set(tree.selection())
-            focus = tree.focus()
-            if old_items:
+            new_items = tuple(iid for iid, _ in rows)
+            if old_items == new_items:
+                for (iid, values), (_, previous) in zip(rows, self._visible_history):
+                    if values != previous:
+                        tree.item(iid, values=values)
+            else:
+                anchor = None
+                if old_items and not reset_scroll:
+                    first = min(len(old_items) - 1, int(tree.yview()[0] * len(old_items)))
+                    anchor = old_items[first]
+                selected, focus = set(tree.selection()), tree.focus()
                 tree.delete(*old_items)
-            iids = []
-            for index, (iid, values) in enumerate(rows):
-                tree.insert("", "end", iid=iid, values=values, tags=("even" if index % 2 == 0 else "odd",))
-                iids.append(iid)
-            tree.selection_set([iid for iid in iids if iid in selected])
-            if focus in iids:
-                tree.focus(focus)
-            if anchor in iids:
-                tree.yview_moveto(iids.index(anchor) / len(iids))
+                for iid, values in rows:
+                    tree.insert('', 'end', iid=iid, values=values)
+                tree.selection_set(iid for iid in new_items if iid in selected)
+                if focus in new_items:
+                    tree.focus(focus)
+                if anchor in new_items:
+                    tree.yview_moveto(new_items.index(anchor) / len(new_items))
             self._visible_history = rows
         if reset_scroll:
             self.queue_tree.yview_moveto(0)
@@ -1367,6 +1752,7 @@ class ModernApp(InsightsMixin, tk.Frame):
     def _refresh_dashboard(self):
         if not self.winfo_exists():
             return
+        badges = {}
         if self.root_dir != self._history_scope:
             self._history_scope = self.root_dir
             self.history_rows = {}
@@ -1405,20 +1791,135 @@ class ModernApp(InsightsMixin, tk.Frame):
                     pass
                 display_part = part if part.isdecimal() and int(part) < 10**18 else "—"
                 rows[part] = (str(item.get("filename") or ""), status_labels.get(status, status), due, display_part)
-            for number, video in bot.list_videos(self._folder('videos_folder', 'ready')):
-                if str(number) not in records:
-                    rows[str(number)] = (video.name, tr('Готово / ожидание файла'), '', number if number < 10**18 else '—')
+            ready_videos = bot.list_videos(self._folder('videos_folder', 'ready'), include_originals=True)
+            badges = queue_badges(ready_videos, records)
+            for number, video in ready_videos:
+                badge, kind = badges[video]
+                iid = str(number) if str(number) not in rows and kind == 'ready' else f'ready:{video.name}'
+                label = tr('Готово / ожидание файла') if kind == 'ready' else badge
+                rows[iid] = (video.name, label, '', number if number < 10**18 else '—')
             self.history_rows = rows
             self._render_history()
         except Exception as exc:
+            ready_videos = []
+            records = {}
             self.status_var.set(tr('Ошибка чтения данных: {0}').format(exc))
-        watching = bool(self.watch_worker and self.watch_worker.is_alive())
-        self.watch_badge.configure(text=tr('● WATCH АКТИВЕН') if watching else tr('● WATCH ВЫКЛ'),
-                                   fg=GREEN if watching else MUTED)
+        active = self.watching_ids()
+        watching = self.store.selected().id in active
+        if hasattr(self, 'dash_watch_pill'):
+            if watching:
+                self.dash_watch_pill.set_badge('WATCH: ON', fill=PINE_TINT, border=PINE_BORDER,
+                                                fg=PINE_TEXT, dot_color=PINE_TEXT, pulse=True)
+            else:
+                self.dash_watch_pill.set_badge('WATCH: OFF', fill=INPUT_BG, border=BORDER,
+                                                fg=MUTED, dot_color=MUTED, pulse=False)
+        if callable(self.on_watch_change):
+            self.on_watch_change(len(active))
+        if hasattr(self, 'pipeline_bar'):
+            self.pipeline_bar.set_live(watching)
+        if hasattr(self, 'dash_queue_list'):
+            self._update_dashboard_showcase(ready_videos, records, watching, badges)
         button, hidden = (self.watch_off_btn, self.watch_on_btn) if watching else (self.watch_on_btn, self.watch_off_btn)
         if not button.winfo_manager():
             hidden.pack_forget()
-            button.pack(side="right")
+            button.pack(side="right", padx=(0, 8))
+
+    def _update_dashboard_showcase(self, ready_videos, records, watching, badges):
+        channel = self.config_data.get('target_tiktok_channel')
+        tz_name = str(self.config_data.get('timezone', 'Europe/Kyiv'))
+        chan_label = f"@{str(channel).lstrip('@')}" if channel else self.store.selected().name
+        channel_text = f'{chan_label} · {tz_name}'
+        if len(channel_text) > 41:
+            channel_text = channel_text[:40] + '…'
+        self.dash_channel_pill.set_badge(
+            channel_text,
+            dot_color=PINE_TEXT if channel else ACCENT,
+            border=PINE_BORDER if channel else BORDER,
+            fill=PINE_TINT if channel else INPUT_BG,
+            fg=FG,
+        )
+        folder = self._folder('videos_folder', 'ready')
+        folder_text = str(folder)
+        if len(folder_text) > 31:
+            folder_text = '…' + folder_text[-30:]
+        self.dash_folder_pill.set_badge(f"ready: {folder_text}")
+
+        if any(kind == 'conflict' for _, kind in badges.values()):
+            self.dash_queue_pill.set_badge(tr('Конфликт номеров'), fill=INPUT_BG, border=RED, fg=RED)
+        elif watching:
+            self.dash_queue_pill.set_badge(tr('Отслеживается'), fill=PINE_TINT, border=PINE_BORDER, fg=PINE_TEXT)
+        else:
+            self.dash_queue_pill.set_badge(tr('Готово к отправке'), fill=ACCENT_TINT, border=ACCENT_BORDER, fg='#DCD6FF')
+
+        ready_paths = {f'ready:{path.name}': path for _num, path in ready_videos}
+        items = [(key, path.name, *badges[path]) for key, path in ready_paths.items()]
+        if len(items) < 3:
+            for part in sorted(records, key=lambda p: int(p) if p.isdecimal() else -1, reverse=True):
+                rec = records[part]
+                st = rec.get('status')
+                if st in ('scheduled', 'sending', 'uploaded'):
+                    tag = tr('В расписании') if st == 'scheduled' else ('R2 → Buffer' if st == 'uploaded' else tr('Отправка'))
+                    items.append((f'record:{part}', str(rec.get('filename') or f'part_{part}.mp4'), tag, st))
+                if len(items) >= 3:
+                    break
+
+        profile_id = self.store.selected().id
+        snapshot = (profile_id, folder, tuple(items))
+        if getattr(self, '_dash_queue_snapshot', None) != snapshot:
+            previous = getattr(self, '_dash_queue_snapshot', None)
+            self._dash_queue_snapshot = snapshot
+            queue_list = self.dash_queue_list
+            same_folder = previous is not None and previous[:2] == snapshot[:2]
+            selected = queue_list.selection() if same_folder else ()
+            self._dash_ready_paths = ready_paths
+            queue_list.delete(*queue_list.get_children())
+            for key, filename, badge_text, status in items:
+                queue_list.insert('', 'end', iid=key, values=(filename, badge_text), tags=(status,))
+            queue_list.selection_set(selected)
+            queue_list.focus(selected[0] if selected else '')
+            if not same_folder:
+                queue_list.yview_moveto(0)
+            self._update_ready_remove_button()
+
+        if self.active_page == 'dashboard':
+            self._refresh_recent_publications(records)
+
+    @staticmethod
+    def _publication_time(item):
+        for key in ('sent_at', 'due_at', 'created_at'):
+            value = item.get(key)
+            if isinstance(value, str) and value:
+                try:
+                    return bot.parse_dt(value).astimezone(timezone.utc)
+                except (ValueError, OverflowError, OSError):
+                    continue
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+    def _refresh_recent_publications(self, selected_records):
+        rows = []
+        for profile in self.store.list():
+            try:
+                records = selected_records if profile.root == self.root_dir else bot.load_json(
+                    profile.root / 'state.json', {'items': {}}).get('items', {})
+                if not isinstance(records, dict):
+                    continue
+            except (AttributeError, OSError, bot.BotError):
+                continue
+            for item in records.values():
+                if not isinstance(item, dict) or item.get('status') not in ('sent', 'posted'):
+                    continue
+                filename = item.get('filename') or item.get('source_filename')
+                if not isinstance(filename, str) or not filename:
+                    continue
+                rows.append((self._publication_time(item), filename, profile.name))
+        rows.sort(key=lambda row: row[0], reverse=True)
+        snapshot = tuple((filename, f'({account})') for _, filename, account in rows[:5])
+        if snapshot == getattr(self, '_dash_recent_snapshot', None):
+            return
+        self._dash_recent_snapshot = snapshot
+        self.dash_recent.delete(*self.dash_recent.get_children())
+        for values in snapshot:
+            self.dash_recent.insert('', 'end', values=values)
 
     def restore_selected_parts(self):
         if self._busy_changing_workspace():
@@ -1456,10 +1957,17 @@ class ModernApp(InsightsMixin, tk.Frame):
             messagebox.showwarning(tr('Задача уже идёт'), tr('Сначала дождись текущей операции или останови WATCH.'), parent=self)
             return
         profiles = self.store.list(active_only=True) if all_accounts else [self.store.selected()]
+        require_review = False
         if job == 'fill':
-            scope = tr('ВСЕ {0} аккаунта(ов)').format(len(profiles)) if all_accounts else profiles[0].name
-            if not messagebox.askyesno(tr('Заполнение очередей Buffer'), tr('Отправить видео в Buffer для: {0}?\n\nКаждый аккаунт использует СВОЙ TikTok-канал, очередь и расписание.').format(scope), parent=self):
+            try:
+                require_review = self.review_queue.enabled()
+            except ReviewError as error:
+                messagebox.showerror(tr('Одобрение публикации'), bot.redact(error), parent=self)
                 return
+            if not require_review:
+                scope = tr('ВСЕ {0} аккаунта(ов)').format(len(profiles)) if all_accounts else profiles[0].name
+                if not messagebox.askyesno(tr('Заполнение очередей Buffer'), tr('Отправить видео в Buffer для: {0}?\n\nКаждый аккаунт использует СВОЙ TikTok-канал, очередь и расписание.').format(scope), parent=self):
+                    return
         self.switch('logs')
         names = {'fill': tr('Заполнение Buffer'), 'check': tr('Проверка Buffer/R2'),
                  'plan': tr('Предпросмотр плана'), 'sync': tr('Сверить Buffer')}
@@ -1470,7 +1978,10 @@ class ModernApp(InsightsMixin, tk.Frame):
         ids = [p.id for p in profiles]
         def work():
             try:
-                results = portfolio.run_profiles(workspace, ids, job)
+                if require_review:
+                    results = portfolio.run_profiles(workspace, ids, job, require_review=True)
+                else:
+                    results = portfolio.run_profiles(workspace, ids, job)
                 errors = {i: e for i, e in results.items() if e}
                 summary = tr('Успешно: {0} / {1}.').format(len(results) - len(errors), len(results))
                 if errors:
@@ -1481,36 +1992,75 @@ class ModernApp(InsightsMixin, tk.Frame):
         self.worker = threading.Thread(target=work, name=f'jojo-{job}', daemon=True)
         self.worker.start()
 
-    def start_watch(self, all_accounts: bool = False):
-        if self.migrating or (self.worker and self.worker.is_alive()) or (self.watch_worker and self.watch_worker.is_alive()):
+    def watching_ids(self):
+        if self.watch_group and self.watch_worker and self.watch_worker.is_alive():
+            return list(self.watch_group.snapshot())
+        return []
+
+    def checkpoint_watch(self):
+        if self.watching_ids():
+            try:
+                self.watch_group.update([], True)
+            except (OSError, ValueError, RuntimeError) as exc:
+                messagebox.showerror('WATCH', bot.redact(exc), parent=self)
+
+    def start_watch(self, all_accounts: bool = False, *, restored=None):
+        if self.migrating or (self.worker and self.worker.is_alive()):
             messagebox.showwarning('WATCH', tr('Уже идёт другая операция.'), parent=self)
             return
-        profiles = self.store.list(active_only=True) if all_accounts else [self.store.selected()]
+        if restored is not None:
+            profiles = [p for p in self.store.list(active_only=True) if p.id in restored]
+        else:
+            profiles = self.store.list(active_only=True) if all_accounts else [self.store.selected()]
+        ids = [p.id for p in profiles]
+        if not ids:
+            return
+        if self.watch_worker and self.watch_worker.is_alive():
+            if self.watch_stop.is_set() or not self.watch_group.update(ids, True):
+                self.status_var.set(tr('●  WATCH останавливается'))
+                return
+            self.append_log('▶ WATCH: ' + ', '.join(p.name for p in profiles) + '\n')
+            self._refresh_dashboard()
+            self._refresh_accounts()
+            return
         self.watch_stop.clear()
+        recovery = WatchRecovery(self.home, self.store)
+        self.watch_group = group = portfolio.WatchGroup(
+            ids, recovery.save, restore=recovery.restore if restored is not None else None)
+        self.watch_review_requests = requests = queue.Queue()
         self.switch('logs')
         self.append_log(tr('\n──── WATCH: {0} аккаунт(ов) ────\n').format(len(profiles)))
         self.status_var.set(tr('●  WATCH работает'))
         workspace = self.workspace_dir
-        ids = [p.id for p in profiles]
         def work():
             err = None
             try:
-                portfolio.watch_profiles(workspace, ids, self.watch_stop)
+                portfolio.watch_profiles(workspace, ids, self.watch_stop, review_requests=requests, group=group)
             except MusicPreflightBlocked as exc:
                 self.messages.put(('watch_music_blocked', str(exc)))
                 return
             except Exception as exc:
                 err = f'{type(exc).__name__}: {exc}'
+            finally:
+                with self._watch_review_lock:
+                    self.watch_review_requests = None
+                    while not requests.empty():
+                        portfolio.cancel_watch_request(requests.get_nowait())
             self.messages.put(('watch_done', err))
         self.watch_worker = threading.Thread(target=work, name='jojo-watch', daemon=True)
         self.watch_worker.start()
         self._refresh_dashboard()
+        self._refresh_accounts()
 
     def open_music_check(self):
         if self._busy_changing_workspace():
             return
         credentials = self.workspace_dir / '.env'
-        settings = parse_env(credentials)
+        try:
+            settings = parse_env(credentials)
+        except CredentialError as exc:
+            messagebox.showerror(tr('Проверка музыки'), str(exc), parent=self)
+            return
         dialog = tk.Toplevel(self, name='music_settings')
         dialog.withdraw()
         dialog.title(tr('Проверка музыки'))
@@ -1533,8 +2083,7 @@ class ModernApp(InsightsMixin, tk.Frame):
             self.label(form, label, 9).grid(row=row, column=0, sticky='w', padx=(0, 10), pady=4)
             field.grid(row=row, column=1, sticky='ew', pady=4)
         enabled = tk.BooleanVar(dialog, settings.get('ACR_CHECK_WATCH') == '1')
-        tk.Checkbutton(dialog, text=tr('Проверять перед WATCH и отправкой'), variable=enabled, bg=PANEL, fg=FG,
-                       activebackground=PANEL, activeforeground=FG, selectcolor=PANEL2).pack(anchor='w', pady=(9, 5))
+        switch_button(dialog, tr('Проверять перед WATCH и отправкой'), enabled).pack(anchor='w', pady=(9, 5))
         if self.music_help is not None:
             self.button(dialog, tr('Справка'), lambda: self.music_help(dialog), 'ghost', 9,
                         glyph='help').pack(anchor='w')
@@ -1549,7 +2098,7 @@ class ModernApp(InsightsMixin, tk.Frame):
                     validate_music_credentials(*(values[key] for key in MUSIC_ENV_KEYS[:3]))
                 with exclusive_workspace(self.workspace_dir):
                     save_env(credentials, values)
-            except (MusicCheckError, WorkspaceBusy, OSError) as exc:
+            except (CredentialError, MusicCheckError, WorkspaceBusy, OSError) as exc:
                 messagebox.showerror(tr('Проверка музыки'), str(exc), parent=dialog)
                 return
             dialog.destroy()
@@ -1589,11 +2138,22 @@ class ModernApp(InsightsMixin, tk.Frame):
         self.worker = threading.Thread(target=work, name='jetvideo-music-check', daemon=True)
         self.worker.start()
 
-    def stop_watch(self):
+    def stop_watch(self, all_accounts=False):
         if not self.watch_worker or not self.watch_worker.is_alive():
             self.status_var.set(tr('●  WATCH не запущен'))
             return
-        self.watch_stop.set()
+        group = self.watch_group
+        selection = self.store.selected()
+        with group.lock:
+            group.update(list(group.tokens) if all_accounts else [selection.id], False)
+            if not group.tokens:
+                self.watch_stop.set()
+        self._refresh_dashboard()
+        self._refresh_accounts()
+        if not self.watch_stop.is_set():
+            self.status_var.set(tr('WATCH выключен для {0}').format(selection.name))
+            self.append_log('■ WATCH: ' + selection.name + '\n')
+            return
         self.append_log(tr('Запрошена остановка WATCH. Текущая загрузка, если есть, завершится перед остановкой.\n'))
         self.status_var.set(tr('●  WATCH останавливается'))
 
@@ -1655,6 +2215,24 @@ class ModernApp(InsightsMixin, tk.Frame):
                     if data:
                         self.append_log(f"✕ WATCH: {data}\n")
                     self._refresh_dashboard()
+                    self._refresh_accounts()
+                elif typ == 'review_done':
+                    dialog, error = data
+                    self.status_var.set(error or tr('Одобрено и поставлено в очередь Buffer.'))
+                    if dialog.winfo_exists():
+                        dialog.complete(error)
+                    self._refresh_dashboard()
+                    self._refresh_accounts()
+                elif typ == 'ready_removal_done':
+                    profile, filename, error = data
+                    self._refresh_dashboard()
+                    self._refresh_accounts()
+                    self.status_var.set(error or tr('Убрано из очереди: {0}').format(filename))
+                    if error:
+                        messagebox.showerror(tr('Убрать из очереди'), error, parent=self)
+                        self.append_log(f'✕ [{profile}] {error}\n')
+                    else:
+                        self.append_log(f'✓ [{profile}] ' + tr('Убрано из очереди: {0}').format(filename) + '\n')
                 elif typ == 'watch_music_blocked':
                     status = tr('WATCH остановлен проверкой музыки.')
                     self.switch('logs')
@@ -1681,14 +2259,11 @@ class ModernApp(InsightsMixin, tk.Frame):
                 stream.write(line)
         except OSError:
             pass
-        self.log_box.configure(state="normal")
-        self.log_box.insert("end", line)
-        self.log_box.see("end")
-        self.log_box.configure(state="disabled")
+        self.journal.append(line)
 
     def copy_logs(self):
         self.clipboard_clear()
-        self.clipboard_append(self.log_box.get("1.0", "end-1c"))
+        self.clipboard_append(self.journal.raw_text())
 
     def _edit_dialog(self, title, labels, initial):
         dialog = tk.Toplevel(self)
@@ -1824,19 +2399,30 @@ class ModernApp(InsightsMixin, tk.Frame):
         for key in SECRET_KEYS & self.env_entries.keys():
             self.env_entries[key].configure(show="" if self.show_secret.get() else "●")
 
+    def _set_credentials_notice(self):
+        self.credentials_notice.set(
+            tr('Windows шифрует сохранённые ключи для этой учётной записи.')
+            if WINDOWS_PROTECTION else tr('Ключи сохраняются в локальном файле .env.')
+        )
+
     def save_connections(self):
         if self._busy_accounts():
             return
         values = {key: var.get().strip() for key, var in self.env_vars.items()}
-        save_env(self.workspace_dir / ".env", values)
-        messagebox.showinfo(tr('Готово'), tr('Ключи сохранены в локальный .env.'), parent=self)
-
-    def open_credentials(self):
-        file = self.workspace_dir / ".env"
-        if not file.exists():
-            messagebox.showinfo(tr('Подключения'), tr('Сначала сохрани подключения.'), parent=self)
+        replace_locked = self._credentials_locked
+        if replace_locked and not messagebox.askyesno(
+                tr('Заменить ключи'), tr('Заменить недоступные ключи новыми? Ключ ACRCloud потребуется ввести повторно.'),
+                default=messagebox.NO, parent=self):
             return
-        reveal(file)
+        try:
+            with exclusive_workspace(self.workspace_dir):
+                save_env(self.workspace_dir / '.env', values, replace_locked=replace_locked)
+        except (CredentialError, OSError, WorkspaceBusy) as exc:
+            messagebox.showerror(tr('Подключения'), str(exc), parent=self)
+            return
+        self._credentials_locked = False
+        self._set_credentials_notice()
+        messagebox.showinfo(tr('Готово'), tr('Подключения сохранены.'), parent=self)
 
     def _busy_changing_workspace(self) -> bool:
         if self.migrating or (self.worker and self.worker.is_alive()) or (self.watch_worker and self.watch_worker.is_alive()):
@@ -1848,6 +2434,8 @@ class ModernApp(InsightsMixin, tk.Frame):
         root, _ = setup_workspace(self.home, chosen)
         self.workspace_dir = root
         self.store = ProfileStore(root)
+        self.review_queue = ReviewQueue(root)
+        self.journal.clear()
         self.root_dir = self.store.selected().root
         self._load_forms()
         self._refresh_accounts()
@@ -1917,9 +2505,9 @@ class ModernApp(InsightsMixin, tk.Frame):
             messagebox.showwarning(tr('Копирование workspace'), tr('Нельзя закрывать {0}, пока копируются видео и история. Дождись завершения переноса.').format(PRODUCT_NAME), parent=self)
             return False
         if self.watch_worker and self.watch_worker.is_alive():
-            if not messagebox.askyesno(tr('WATCH работает'), tr('Закрыть окно? WATCH остановится; текущая загрузка может прерваться.\n\nНадёжнее сначала остановить WATCH.'), parent=self):
+            if not messagebox.askyesno(tr('WATCH работает'), tr('Остановить WATCH для всех аккаунтов и выйти после завершения текущих операций?'), parent=self):
                 return False
-            self.watch_stop.set()
+            self.stop_watch(all_accounts=True)
         if self.worker and self.worker.is_alive():
             if not messagebox.askyesno(tr('Загрузка в процессе'), tr('Загрузка ещё не завершена. Закрытие может прервать её. Закрыть?'), parent=self):
                 return False

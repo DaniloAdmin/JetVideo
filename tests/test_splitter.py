@@ -60,6 +60,42 @@ def test_exact_boundaries_and_tail_policy():
     assert len(segments_for('input.mp4', MediaInfo(4.000000001,160,280,'24/1',False),2,1,'{part}')) == 2
 
 
+def test_delete_removes_selected_sources_from_editor_list_only(tmp_path, monkeypatch):
+    import tkinter as tk
+    import editor_ui
+
+    monkeypatch.setattr(editor_ui, 'preference_path', lambda: tmp_path / 'preferences.json')
+    monkeypatch.setattr(editor_ui, 'resolve_video_tools', lambda *_: None)
+    sources = [tmp_path / f'{name}.mp4' for name in ('first', 'second', 'third')]
+    for source in sources:
+        source.write_bytes(b'video fixture')
+
+    root = tk.Tk()
+    try:
+        editor = editor_ui.ModernVideoAdInserter(root)
+        editor.video_files = list(map(str, sources))
+        editor.refresh_video_list()
+        listing = editor.video_list
+        root.update()
+        listing.focus_force()
+        root.update()
+        listing.selection_set(0)
+        listing.selection_set(2)
+        listing.event_generate('<KeyPress-Delete>')
+        root.update()
+        assert editor.video_files == [str(sources[1])]
+        assert listing.get(0, 'end') == ('second.mp4',)
+        assert all(source.read_bytes() == b'video fixture' for source in sources)
+
+        editor.busy = True
+        listing.selection_set(0)
+        listing.event_generate('<KeyPress-Delete>')
+        root.update()
+        assert editor.video_files == [str(sources[1])]
+    finally:
+        root.destroy()
+
+
 requires_ffmpeg = pytest.mark.skipif(not (shutil.which('ffmpeg') and shutil.which('ffprobe')), reason='External FFmpeg required')
 
 
@@ -175,11 +211,10 @@ def keyframe_media(media, tmp_path):
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize(('keep_tail', 'expected'), [(True, (2.5, 2, .75)), (False, (2.5, 2))])
-def test_fast_segments_follow_keyframes_and_number_across_sources(keyframe_media, tmp_path, keep_tail, expected):
+def test_fast_segments_follow_keyframes_and_number_across_sources(keyframe_media, tmp_path):
     owner, opt = handler(), options(keyframe_media, tmp_path)
     opt.update(videos=[str(keyframe_media['source'])] * 2, output=str(tmp_path / 'результат %'),
-               start_part=68, name_template='{part}', keep_tail=keep_tail, split_fast=True)
+               start_part=68, name_template='{part}', split_fast=True)
     output = Path(opt['output'])
     output.mkdir()
     original = output / '68.mp4'
@@ -188,7 +223,7 @@ def test_fast_segments_follow_keyframes_and_number_across_sources(keyframe_media
     run_split(owner, opt)
 
     events = list(owner.events.queue)
-    durations = expected * 2
+    durations = (2.5, 2, .75) * 2
     assert ('done', len(durations), 0, opt['output']) in events, events
     rendered = [Path(event[1]) for event in events if event[0] == 'rendered']
     assert [path.name for path in rendered] == ['68_2.mp4', *[f'{i}.mp4' for i in range(69, 68 + len(durations))]]
@@ -198,6 +233,30 @@ def test_fast_segments_follow_keyframes_and_number_across_sources(keyframe_media
     assert set(output.iterdir()) == {original, *rendered}
     assert original.read_bytes() == b'existing clip'
     assert hashlib.sha256(keyframe_media['source'].read_bytes()).digest() == keyframe_media['digest']
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize('tail_seconds', [60, 115])
+def test_fast_split_preserves_short_tail_with_saved_exact_mode_preference(media, tmp_path, tail_seconds):
+    source = tmp_path / 'long.mp4'
+    subprocess.run([
+        media['ffmpeg'], '-v', 'error', '-f', 'lavfi',
+        '-i', f'color=s=64x64:r=2:d={240 + tail_seconds}',
+        '-c:v', 'libx264', '-bf', '0', '-g', '240', '-sc_threshold', '0', str(source),
+    ], check=True)
+    owner, opt = handler(), options(media, tmp_path)
+    opt.update(videos=[str(source)], clip_duration='02:00', name_template='{part}',
+               start_part=68, keep_tail=False, split_fast=True)
+    journal = tmp_path / 'split-recovery.json'
+
+    run_split(owner, opt, journal)
+
+    events = list(owner.events.queue)
+    assert ('done', 3, 0, opt['output']) in events, events
+    output = Path(opt['output'])
+    assert [p.name for p in sorted(output.iterdir())] == ['68.mp4', '69.mp4', '70.mp4']
+    assert [probe_media(media['ffprobe'], str(p)).duration for p in sorted(output.iterdir())] == [120, 120, tail_seconds]
+    assert not journal.exists()
 
 
 @requires_ffmpeg
@@ -240,6 +299,66 @@ def test_fast_cut_cancel_saves_only_closed_segments(keyframe_media, tmp_path, mo
     output = Path(opt['output'])
     assert list(output.iterdir()) == [output / 'часть 7.mp4']
     assert abs(probe_media(keyframe_media['ffprobe'], str(output / 'часть 7.mp4')).duration - 2.5) < .08
+
+
+class PowerLoss(BaseException):
+    pass
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize('fast', [False, True])
+def test_interrupted_split_resumes_using_original_settings(keyframe_media, tmp_path, fast):
+    owner, opt = handler(), options(keyframe_media, tmp_path)
+    opt.update(split_fast=fast, videos=[str(keyframe_media['source'])] * 2)
+    journal = tmp_path / 'prefs' / 'split-recovery.json'
+    put = owner.events.put
+
+    def interrupt(event):
+        put(event)
+        if event[0] == 'rendered':
+            raise PowerLoss
+
+    owner.events.put = interrupt
+    with pytest.raises(PowerLoss):
+        run_split(owner, opt, journal)
+
+    output = Path(opt['output'])
+    previous = output / 'часть 7.mp4'
+    assert previous.is_file() and journal.is_file()
+    before = previous.stat()
+    resumed = handler()
+    run_split(resumed, {'clip_duration': '1', 'start_part': '42'}, journal, resume=True)
+    events = list(resumed.events.queue)
+    assert ('done', 6, 0, opt['output']) in events, events
+    assert before.st_ino == previous.stat().st_ino and before.st_mtime_ns == previous.stat().st_mtime_ns
+    assert [Path(event[1]).name for event in events if event[0] == 'rendered'] == [f'часть {i}.mp4' for i in range(7, 13)]
+    assert not journal.exists() and all(path.suffix == '.mp4' for path in output.iterdir())
+
+
+@requires_ffmpeg
+def test_resume_after_publish_before_checkpoint_does_not_duplicate_moved_video(media, tmp_path, monkeypatch):
+    import split_recovery
+
+    owner, opt = handler(), options(media, tmp_path)
+    journal = tmp_path / 'split-recovery.json'
+    consume = tmp_path / 'consumed.mp4'
+    publish = split_recovery.publish_checkpoint_output
+
+    def interrupt(staged, destination):
+        publish(staged, destination)
+        destination.rename(consume)
+        raise PowerLoss
+
+    with monkeypatch.context() as context:
+        context.setattr(split_recovery, 'publish_checkpoint_output', interrupt)
+        with pytest.raises(PowerLoss):
+            run_split(owner, opt, journal)
+
+    resumed = handler()
+    run_split(resumed, {}, journal, resume=True)
+    assert ('done', 3, 0, opt['output']) in list(resumed.events.queue)
+    assert consume.is_file()
+    assert {item.name for item in Path(opt['output']).iterdir()} == {'часть 8.mp4', 'часть 9.mp4'}
 
 
 @requires_ffmpeg
@@ -403,10 +522,13 @@ def test_ui_starts_export_and_persists_options(media,tmp_path,monkeypatch,mode):
         editor.cut_fast.set(mode == 'fast')
         if mode == 'fast':
             assert editor.cut_fast_toggle.winfo_manager() == 'pack'
+            assert not editor.cut_tail_toggle.winfo_manager()
             editor.cut_banners.set('Наложение баннеров')
             assert not editor.cut_fast_toggle.winfo_manager()
+            assert editor.cut_tail_toggle.winfo_manager() == 'pack'
             editor.cut_banners.set('Без баннеров')
             assert editor.cut_fast.get() and editor.cut_fast_toggle.winfo_manager() == 'pack'
+            assert not editor.cut_tail_toggle.winfo_manager()
         if mode == 'whole':
             editor.insertions = [dict(time='0.5', banner=str(media['banner']), kind='overlay',
                                       mode='Без удаления фона', width=50, height=50)]

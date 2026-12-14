@@ -13,8 +13,8 @@
 | certifi | MPL-2.0 для пакета сертификатов |
 | Pillow | MIT-CMU. Лицензии включённых библиотек, в том числе FreeType, приведены в `third_party/pillow/LICENSE`. |
 | Inter, Montserrat, Noto Sans, Roboto Condensed | SIL Open Font License 1.1. Лицензии и уведомления находятся в `third_party/fonts`. |
-| CPython 3.14.10 | PSF и уведомления сторонних компонентов в `third_party/Python-LICENSE.txt` |
-| Tcl/Tk 9.0.4 | Лицензии Tcl и Tk в `third_party` |
+| CPython 3.12.14 | PSF и уведомления сторонних компонентов в `third_party/Python-LICENSE.txt` |
+| Tcl/Tk 8.6 | Лицензии Tcl и Tk в `third_party` |
 | PyInstaller | GPL с исключением для созданных приложений; отдельные файлы Apache-2.0 |
 | Прочие инструменты сборки/тестирования | Индивидуальные лицензии в third_party и manifest.json |
 
@@ -22,18 +22,22 @@
 
 ## FFmpeg / FFprobe
 
-JetVideo запускает комплектные FFmpeg и FFprobe 9.1 из папки `tools` отдельными процессами. Для релиза они собраны из исходников под GPL версии 3 или новее. Исходники, конфигурация и скрипт сборки поставляются архивом `FFmpeg-JetVideo-v1.1.2-source.zip`. [Уведомления FFmpeg](third_party/ffmpeg/NOTICE.md)
+JetVideo запускает комплектные FFmpeg и FFprobe 9.1 из папки `tools` отдельными процессами. Для релиза они собраны из исходников под GPL версии 3 или новее. Исходники, конфигурация и скрипт сборки поставляются архивом `FFmpeg-JetVideo-v1.2.0-source.zip`. [Уведомления FFmpeg](third_party/ffmpeg/NOTICE.md)
 
 ## Автосубтитры
 
-Автосубтитры обрабатываются на компьютере отдельным процессом whisper.cpp b5907. В лёгкой сборке используется Whisper Base. Полная сборка дополнительно включает Whisper Small и Large v3 в исходной точности. Режим «Только речь» в обеих сборках использует Silero VAD v5.1.2. Лицензии MIT и сведения о точной сборке находятся рядом с файлами в `tools/whisper`. Исходники whisper.cpp и инструкции по сборке входят в `JetVideo-1.1.2-dependency-sources.zip`. [whisper.cpp](https://github.com/ggml-org/whisper.cpp/tree/b5907) · [Лицензия OpenAI Whisper](https://github.com/openai/whisper/blob/main/LICENSE) · [Silero VAD](https://github.com/snakers4/silero-vad/tree/v5.1.2)
+Автосубтитры обрабатываются на компьютере отдельным процессом whisper.cpp b5907 с моделями Whisper Base, Small или Large v3. Режим «Только речь» использует Silero VAD v5.1.2. Лицензии MIT и сведения о точной сборке находятся рядом с файлами в `tools/whisper`. Исходники whisper.cpp и инструкции по сборке входят в `JetVideo-1.2.0-dependency-sources.zip`. [whisper.cpp](https://github.com/ggml-org/whisper.cpp/tree/b5907) · [OpenAI Whisper](https://github.com/openai/whisper) · [Silero VAD](https://github.com/snakers4/silero-vad/tree/v5.1.2)
 
-Происхождение и контрольные суммы комплектных моделей указаны в `tools/whisper` рядом с файлами весов. Полная сборка содержит дополнительные файлы `PROVENANCE-Small.txt` и `PROVENANCE-Large-v3.txt`. [Закреплённые веса Small](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin) · [Закреплённые веса Large v3](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3.bin)
-
-Орфография проверяется библиотекой Spylls со словарями LibreOffice. [Источники и лицензии словарей и Spylls](third_party/spelling/NOTICE.md)
+Происхождение и контрольные суммы комплектных моделей указаны в `tools/whisper` рядом с файлами весов. Орфография проверяется библиотекой Spylls со словарями LibreOffice. [Источники и лицензии словарей и Spylls](third_party/spelling/NOTICE.md)
 
 ## Материалы и сервисы
 
 В исходники не включены пользовательские видео, изображения баннеров, прежние скриншоты аккаунтов и материалы JoJo. Значок воспроизведения JetVideo создан из простых геометрических элементов специально для приложения. Перед распространением своих видео/баннеров пользователь должен иметь права на них.
 
 Buffer, Cloudflare, TikTok и ACRCloud — независимые сервисы со своими условиями, тарифами и лимитами. Приложение не связано с ними официально и не обещает доступ к данным или функциям вне предоставленного ими API.
+
+## Дополнительные компоненты установщика
+
+Для локального помощника используются Qwen3.5-2B (Apache-2.0), [GGUF от Xylolabs](https://huggingface.co/Xylolabs/Qwen3.5-2B-GGUF/tree/d79de7f1e37a42a641217af530efc8fdd1f8bcab) и [llama.cpp b12774](https://github.com/ggml-org/llama.cpp/releases/tag/b12774). Уведомления о лицензиях модели, среды исполнения и LLVM OpenMP находятся в tools/qwen и tools/qwen/runtime при выборе компонента.
+
+Дополнительный движок распознавания загружается из [whisper.cpp b5907 для CUDA 12.4](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907). Для библиотек NVIDIA действуют условия NVIDIA. Файлы моделей и CUDA скачиваются только при выборе соответствующих компонентов.

@@ -1,47 +1,10 @@
-# JetVideo 1.1.2 · тег v1.1.2
+# JetVideo 1.2.0 · v1.2.0
 
-Обе переносимые сборки содержат JetVideo.exe, FFmpeg и FFprobe, встроенную справку и локализованные README. При запуске программа создаёт папку JetVideo Data рядом с EXE. Пустой образец .env находится в `.env.example`.
+Все три варианта используют один JetVideo.exe. Собирайте из чистого исходного архива на Windows x64. Для этого выпуска использованы CPython 3.12.14, Tk 8.6, PyInstaller 6.22.3 и Inno Setup 6.7.1.
 
-## Сборка и упаковка
-
-Переносимые сборки собираются на Windows x64 с CPython 3.14.10 и Tkinter. Запустите `build_windows.bat` или установите `requirements-build.lock` и выполните `python -m PyInstaller --noconfirm --clean JetVideo.spec`. Для FFmpeg используйте [инструкцию сборки из соответствующих исходников](../build_tools/ffmpeg/README.md).
-
-```powershell
-python package_release.py --ffmpeg-directory 'path/to/tools' --ffmpeg-source 'path/to/ffmpeg-source.zip' --whisper-directory 'path/to/whisper' --dependency-sources 'path/to/dependency-sources.zip'
-```
-
-Выходная папка по умолчанию — `release/v1.1.2`. Ключ `--executable` позволяет указать EXE, собранный в отдельном каталоге. Упаковщик сверяет SHA‑256 FFmpeg и FFprobe с манифестом в архиве исходников. В пользовательский ZIP входят локальные Whisper Base и фильтр Silero VAD с их лицензиями.
-
-### Полная сборка
-
-1. Сверьте SHA-256 опубликованного лёгкого ZIP по `SHA256SUMS.txt` и распакуйте его в новый временный каталог.
-2. Добавьте в `tools/whisper` файлы `ggml-small.bin`, `ggml-large-v3.bin`, `PROVENANCE-Small.txt` и `PROVENANCE-Large-v3.txt`. Сверьте контрольные суммы весов с файлами `PROVENANCE-*.txt` и сохраните комплектную лицензию `LICENSE-Whisper-model.txt`. [Веса Small](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin) · [Веса Large v3](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3.bin)
-3. Обновите внешние README и уведомления о лицензиях из документации полной сборки. Обе сборки используют тот же `JetVideo.exe` и те же исходники зависимостей.
-4. Из временного каталога создайте архив с томами по 1900 МиБ и запишите SHA-256 обоих файлов в `SHA256SUMS-Full.txt`. [Лимит на файлы GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas)
-
-```powershell
-7z a -t7z -mx=1 -ms=off -v1900m '..\JetVideo-1.1.2-Windows-x64-Full.7z' '.\*'
-7z t '..\JetVideo-1.1.2-Windows-x64-Full.7z.001'
-```
-
-## Комплект GitHub Release
-
-- `JetVideo-1.1.2-Windows-x64.zip` с лёгкой сборкой и Whisper Base.
-- `JetVideo-1.1.2-Windows-x64-Full.7z.001` и `.002` с полной сборкой и моделями Base, Small и Large v3.
-- [JetVideo-Setup.exe](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-Setup.exe) с Whisper Base и необязательной загрузкой Whisper Large v3 и Qwen3.5-2B во время установки.
-- `JetVideo-1.1.2-source.zip` с исходниками переносимых сборок и скриптами сборки.
-- [JetVideo-1.1.2-Installer-source.zip](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Installer-source.zip) с исходниками установленной версии и инструкцией `BUILDING-INSTALLER.md`.
-- `FFmpeg-JetVideo-v1.1.2-source.zip` с соответствующими исходниками FFmpeg и сборочными материалами.
-- `JetVideo-1.1.2-dependency-sources.zip` с исходниками зависимостей, включая Whisper и инструкции по его сборке.
-- `SHA256SUMS.txt` с контрольными суммами лёгкого ZIP и архивов исходников.
-- `SHA256SUMS-Full.txt` с контрольными суммами томов полной сборки.
-- [SHA256SUMS-Installer.txt](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/SHA256SUMS-Installer.txt) с контрольными суммами Setup и его архива исходников.
-- [Описание выпуска](RELEASE_NOTES.md).
-
-Для лёгкой переносимой версии нужен один ZIP. Для полной версии нужны оба тома 7z. Для обычной установки достаточно файла Setup. Исходники каждого варианта доступны в составе релиза. Рабочие файлы пользователей хранятся локально.
-
-## Проверка
-
-Запустите тесты с комплектными FFmpeg и FFprobe. Распакуйте проверяемую сборку в новый каталог и запустите проверку из другого рабочего каталога с PATH, ограниченным системными папками Windows. Режим `JetVideo.exe --portable-test <отчёт.json>` проверяет первый запуск, встроенный Python, справку и нарезку с PNG-баннером на синтетическом видео.
-
-Buffer, Cloudflare R2 и TikTok настраиваются ключами и каналом пользователя. Тесты релиза используют пустой профиль и не публикуют видео от имени пользователя.
+1. Подготовьте каталог tools рядом с каталогом исходников. Скопируйте FFmpeg, FFprobe и папку whisper из полной сборки либо соберите их по инструкциям в архивах исходников. Проверьте BINARY_SHA256.json и файлы PROVENANCE. Добавьте tools в PATH для тестов.
+2. Запустите build_windows.bat. Для отдельной проверки используйте python -m pytest -q и python release_security.py. Убедитесь, что обязательные проверки не пропущены.
+3. Для установки поместите в tools/qwen файлы лицензий и сведения о происхождении Qwen3.5-2B, а в tools/qwen/runtime файлы CPU из [llama.cpp b12774](https://github.com/ggml-org/llama.cpp/releases/tag/b12774), включая лицензии. Список имён, адреса загрузки и SHA-256 дополнительных компонентов указаны в installer.iss. Запустите build_installer.bat. Ключ /DToolsDir позволяет указать другой каталог.
+4. Запустите package_release.py с аргументами --ffmpeg-directory, --ffmpeg-source, --whisper-directory и --dependency-sources. Полученный ZIP содержит Base. Для полного варианта в распакованную чистую копию добавьте только ggml-small.bin, ggml-large-v3.bin и их PROVENANCE из tools/whisper. Упакуйте содержимое в JetVideo-1.2.0-Windows-x64-Full.7z с томами по 1900 МиБ.
+5. Добавьте JetVideo-Setup.exe и оба тома к архивам в release/v1.2.0. Пересчитайте SHA256SUMS.txt для всех файлов. Сверьте имена с [описанием выпуска](RELEASE_NOTES.md). Проверьте распакованную программу из другого рабочего каталога командой JetVideo.exe --portable-test с абсолютным путём к новому файлу отчёта JSON. Оставьте в PATH только системные папки Windows.
+6. В репозиторий переносите содержимое архива исходников приложения. Установщик, переносимые сборки, исходные архивы и контрольные суммы прикладываются к выпуску отдельно. Не переносите рабочую папку пользователя.

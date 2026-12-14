@@ -7,6 +7,8 @@ In JetVideo help, click a screenshot to open it in its own window. Use **100%** 
 <a name="buffer-api"></a>
 ## 1. Open the API settings
 
+In Buffer, open Settings → API → Personal Access, select + New Key and click Generate API Key. Copy the key into the Buffer API Key field under Publishing → Connections.
+
 1. In Buffer, click the profile icon or organization name in the bottom-left corner. Choose **Settings**. If this menu already shows **API**, you can click it directly.
 
 ![Buffer profile menu with Settings](buffer-images/01-open-settings.png)

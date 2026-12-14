@@ -234,15 +234,19 @@ class ProfileStore:
             self._check_unique_channel(cfg, exclude_id=p.id)
         self.check_folders_unique()
 
-    def check_folders_unique(self, replacement_id=None, replacement_config=None):
+    def check_folders_unique(self, replacement_id=None, replacement_config=None) -> dict[str, tuple[Path, Path, Path]]:
         used = []
+        folders_by_profile = {}
         for profile in self.list():
             config = replacement_config if profile.id == replacement_id else _read(profile.root / 'config.json', {})
-            for folder in validate_folders(profile.root, config):
+            folders = validate_folders(profile.root, config)
+            for folder in folders:
                 for other, name in used:
                     if folder == other or folder in other.parents or other in folder.parents:
                         raise ProfileError(tr('Папки аккаунтов пересекаются: «{0}» и «{1}».').format(name, profile.name))
                 used.append((folder, profile.name))
+            folders_by_profile[profile.id] = folders
+        return folders_by_profile
 
     def save_folders(self, profile_id, config):
         self.check_folders_unique(profile_id, config)

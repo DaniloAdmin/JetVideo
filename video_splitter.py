@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from i18n import tr
 import csv
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
@@ -10,12 +11,15 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
 import uuid
 
 from media_files import commit_new_file
+from process_lock import exclusive_workspace
+from split_recovery import SplitCheckpointError, SplitRecovery
 from video_ad_inserter_core import (
     PAD_TO_EVEN, MediaInfo, parse_time, prepare_insertions, probe_media, run_capture, source_input_args,
 )
@@ -95,7 +99,7 @@ def segments_for(source: str, info: MediaInfo, seconds: float, start_part: int,
 def available_path(folder: Path, name: str) -> Path:
     target = folder / name
     counter = 2
-    while target.exists():
+    while os.path.lexists(target):
         target = folder / f'{Path(name).stem}_{counter}.mp4'
         counter += 1
     return target
@@ -142,7 +146,7 @@ def banners_for_segment(entries: list[dict], info: MediaInfo, mode: str) -> tupl
     return selected, skipped
 
 
-def _write_plain(owner, args, target, duration, index, total):
+def _write_plain(owner, args, target, duration, index, total, *, status=None):
     args += ['-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', '-loglevel', 'error', '-f', 'mp4', target]
     with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as errors:
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errors, text=True,
@@ -153,7 +157,8 @@ def _write_plain(owner, args, target, duration, index, total):
                 if line.startswith('out_time_ms='):
                     try:
                         pct = max(0, min(99, int(int(line.split('=')[1]) / 1e6 / duration * 100)))
-                        owner.events.put(('status', tr('Нарезка {0}/{1}: {2}%').format(index, total, pct)))
+                        label = status or tr('Нарезка {0}/{1}: {2}%')
+                        owner.events.put(('status', label.format(index, total, pct)))
                         owner.events.put(('progress', (index - 1) * 100 + pct))
                     except ValueError:
                         pass
@@ -186,7 +191,7 @@ def _render_plain(owner, opt, job, target, index, total, copy_full, cancel):
     _write_plain(owner, args, target, job.duration, index, total)
 
 
-def _copy_at_keyframes(owner, opt, source, info, seconds, staging, index, total):
+def _copy_at_keyframes(owner, opt, source, info, seconds, staging, index, total, save_closed=None):
     args = [opt['ffmpeg'], '-hide_banner', '-nostdin', '-loglevel', 'error', '-xerror',
             '-i', str(Path(source).resolve()), '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy',
             '-progress', 'pipe:1', '-nostats', '-f', 'segment', '-reference_stream', 'v:0',
@@ -207,19 +212,26 @@ def _copy_at_keyframes(owner, opt, source, info, seconds, staging, index, total)
                     percent = max(0, min(99, int(elapsed / info.duration * 100)))
                     owner.events.put(('status', tr('Быстрая нарезка {0}/{1}: {2}%').format(index, total, percent)))
                     owner.events.put(('progress', (index - 1) * 100 + percent))
+                    if save_closed:
+                        try:
+                            save_closed(staging)
+                        except BaseException:
+                            if proc.poll() is None:
+                                proc.kill()
+                            raise
             code = proc.wait()
         errors.seek(0)
         detail = errors.read()[-2500:]
     return code, detail
 
 
-def _closed_segments(staging: Path) -> list[tuple[Path, float]]:
+def _closed_segments(staging: Path) -> list[Path]:
     manifest = staging / 'parts.csv'
     if not manifest.is_file():
         return []
     segments = []
     with manifest.open(encoding='utf-8', newline='') as document:
-        for row in csv.reader(document):
+        for row in csv.reader(line for line in document if line.endswith('\n')):
             if len(row) != 3 or not re.fullmatch(r'[0-9]{9,}\.mp4', row[0]):
                 continue
             try:
@@ -227,11 +239,31 @@ def _closed_segments(staging: Path) -> list[tuple[Path, float]]:
             except ValueError:
                 continue
             if math.isfinite(duration) and duration > 0:
-                segments.append((staging / row[0], duration))
+                segments.append(staging / row[0])
     return segments
 
 
-def _run_fast_split(owner, opt, seconds, number, output, cancel):
+def _save_part(owner, recovery, key, clip, output, name):
+    if recovery and recovery.has_part(key):
+        target = recovery.existing_part(key)
+        if target:
+            owner.events.put(('rendered', str(target)))
+        return
+    target = available_path(output, name)
+    if recovery:
+        while True:
+            try:
+                recovery.commit(key, clip, target)
+                break
+            except FileExistsError:
+                target = available_path(output, name)
+    else:
+        commit_new_file(clip, target)
+    owner.events.put(('rendered', str(target)))
+    owner.events.put(('log', tr('Готово: ') + target.name))
+
+
+def _run_fast_split(owner, opt, seconds, number, output, cancel, recovery=None):
     successful = failed = 0
     template = opt.get('name_template', tr('часть {part}'))
     total = len(opt['videos'])
@@ -239,7 +271,16 @@ def _run_fast_split(owner, opt, seconds, number, output, cancel):
     for index, source in enumerate(opt['videos'], start=1):
         if cancel.is_set():
             break
+        if recovery and (saved_count := recovery.fast_source_count(index)) is not None:
+            for part in range(saved_count):
+                if target := recovery.existing_part(f'fast-{index}-{part}'):
+                    owner.events.put(('rendered', str(target)))
+            successful += saved_count
+            number += saved_count
+            owner.events.put(('progress', index * 100))
+            continue
         owner.events.put(('status', tr('Читаю длительность: ') + Path(source).name))
+        failures_before = failed
         try:
             info = probe_media(opt['ffprobe'], source)
             if not math.isfinite(info.duration) or info.duration <= 0:
@@ -250,44 +291,92 @@ def _run_fast_split(owner, opt, seconds, number, output, cancel):
             if cancel.is_set():
                 break
             owner.events.put(('log', tr('{0}: нарезка по ключевым кадрам без перекодирования.').format(Path(source).name)))
-            with tempfile.TemporaryDirectory(prefix='.jojo-segments-', dir=output) as directory:
+            staging_area = (nullcontext(tempfile.mkdtemp(prefix='.jojo-segments-', dir=recovery.scratch)) if recovery
+                            else tempfile.TemporaryDirectory(prefix='.jojo-segments-', dir=output))
+            with staging_area as directory:
                 staging = Path(directory)
-                code, detail = _copy_at_keyframes(owner, opt, source, info, seconds, staging, index, total)
-                clips = _closed_segments(staging)
-                if not clips and code == 0:
-                    raise RuntimeError(tr('FFmpeg не создал ни одного фрагмента.'))
-                if clips and code == 0 and not opt.get('keep_tail', True) and clips[-1][1] + frame / 2 < seconds:
-                    clips.pop()
-                for clip, _ in clips:
-                    try:
-                        target = available_path(output, output_name(template, number, source))
-                        commit_new_file(clip, target)
-                    except (OSError, ValueError) as exc:
-                        failed += 1
-                        owner.events.put(('log', tr('ОШИБКА записи части {0}: {1}').format(number, exc)))
-                    else:
-                        successful += 1
-                        owner.events.put(('rendered', str(target)))
-                        owner.events.put(('log', tr('Готово: ') + target.name))
-                    number += 1
+                handled = 0
+                start_number = number
+
+                def save_closed(staging, code=None, *, start_number=start_number, source=source, index=index):
+                    nonlocal successful, failed, handled
+                    clips = _closed_segments(staging)
+                    if not clips and code == 0:
+                        raise RuntimeError(tr('FFmpeg не создал ни одного фрагмента.'))
+                    for part, clip in enumerate(clips[handled:], start=handled):
+                        part_number = start_number + part
+                        try:
+                            name = output_name(template, part_number, source)
+                            _save_part(owner, recovery, f'fast-{index}-{part}', clip, output, name)
+                        except (OSError, ValueError) as exc:
+                            failed += 1
+                            owner.events.put(('log', tr('ОШИБКА записи части {0}: {1}').format(part_number, exc)))
+                        else:
+                            successful += 1
+                        handled += 1
+                        if recovery:
+                            clip.unlink(missing_ok=True)
+
+                code, detail = _copy_at_keyframes(owner, opt, source, info, seconds, staging, index, total,
+                                                   save_closed if recovery else None)
+                save_closed(staging, code)
+                number += handled
+                if not code and recovery and failed == failures_before:
+                    recovery.finish_fast_source(index, handled)
+                if recovery:
+                    shutil.rmtree(staging, ignore_errors=True)
                 if code and not cancel.is_set():
                     raise RuntimeError(detail or tr('FFmpeg завершился с кодом {0}.').format(code))
+        except SplitCheckpointError:
+            raise
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             if not cancel.is_set():
                 failed += 1
                 owner.events.put(('log', tr('ОШИБКА исходника {0}: {1}').format(Path(source).name, exc)))
         if cancel.is_set():
             break
+        if recovery and failed != failures_before:
+            break
         owner.events.put(('progress', index * 100))
     if cancel.is_set():
         owner.events.put(('cancelled', successful, failed))
     elif successful or failed:
+        if recovery and not failed:
+            recovery.finish()
         owner.events.put(('done', successful, failed, str(output)))
     else:
         raise ValueError(tr('Нет фрагментов для нарезки. Проверь исходники, длину части и сохранение короткого остатка.'))
 
 
-def run_split(owner, opt: dict):
+def run_split(owner, opt: dict, recovery_path=None, *, resume=False):
+    cancel = getattr(owner, 'cancel_event', threading.Event())
+    try:
+        lock = (exclusive_workspace(recovery_path.parent / '.split-recovery')
+                if recovery_path else nullcontext())
+        with lock:
+            recovery = None
+            if recovery_path:
+                if resume:
+                    recovery = SplitRecovery.load(recovery_path)
+                    opt = {**recovery.options, **{key: opt[key] for key in ('ffmpeg', 'ffprobe') if key in opt}}
+                else:
+                    if recovery_path.exists():
+                        try:
+                            SplitRecovery.load(recovery_path).finish()
+                        except SplitCheckpointError:
+                            recovery_path.unlink()
+                    recovery = SplitRecovery.create(recovery_path, opt)
+                    opt = recovery.options
+                Path(opt['output']).mkdir(parents=True, exist_ok=True)
+                recovery.prepare()
+                if resume:
+                    owner.events.put(('log', tr('Продолжаю незавершённую нарезку.')))
+            _run_split(owner, opt, recovery)
+    except Exception as exc:
+        owner.events.put(('cancelled', 0, 0) if cancel.is_set() else ('fatal', str(exc)))
+
+
+def _run_split(owner, opt: dict, recovery):
     successful = failed = 0
     cancel = getattr(owner, 'cancel_event', threading.Event())
     try:
@@ -297,7 +386,7 @@ def run_split(owner, opt: dict):
         output.mkdir(parents=True, exist_ok=True)
         mode = opt.get('split_banner_mode', 'none')
         if opt.get('split_fast') and mode == 'none':
-            _run_fast_split(owner, opt, seconds, number, output, cancel)
+            _run_fast_split(owner, opt, seconds, number, output, cancel, recovery)
             return
         entries = _banners(opt, cancel)
         jobs = []
@@ -313,6 +402,8 @@ def run_split(owner, opt: dict):
                 number += len(planned)
                 owner.events.put(('log', tr('{0}: частей {1}, длина исходника {2:.3f} с.').format(Path(source).name, len(planned), info.duration)))
             except Exception as exc:
+                if recovery:
+                    raise
                 failed += 1
                 owner.events.put(('log', tr('ОШИБКА исходника {0}: {1}').format(Path(source).name, exc)))
         if not jobs:
@@ -321,8 +412,18 @@ def run_split(owner, opt: dict):
         for index, (job, source_info) in enumerate(jobs, start=1):
             if cancel.is_set():
                 owner.events.put(('cancelled', successful, failed)); return
+            key = f'exact-{index}'
+            if recovery and recovery.has_part(key):
+                target = recovery.existing_part(key)
+                if target:
+                    owner.events.put(('rendered', str(target)))
+                successful += 1
+                owner.events.put(('progress', index * 100))
+                continue
             target = available_path(output, job.filename)
-            temp = output / f'.jojo-cut-{uuid.uuid4().hex}.mp4.tmp'
+            staging = recovery.scratch if recovery else output
+            temp = staging / f'.jojo-cut-{uuid.uuid4().hex}.mp4.tmp'
+            cleanup_stage = True
             try:
                 info = replace(source_info, duration=job.duration)
                 options = {**opt, 'x264_preset': 'veryfast',
@@ -341,18 +442,22 @@ def run_split(owner, opt: dict):
                     owner.make_one(options, job.source, str(temp), info, selected, index, len(jobs))
                 if cancel.is_set():
                     owner.events.put(('cancelled', successful, failed)); return
-                commit_new_file(temp, target)
+                _save_part(owner, recovery, key, temp, output, job.filename)
                 successful += 1
-                owner.events.put(('rendered', str(target)))
-                owner.events.put(('log', tr('Готово: ') + target.name))
+            except SplitCheckpointError:
+                cleanup_stage = False
+                raise
             except Exception as exc:
                 if cancel.is_set():
                     owner.events.put(('cancelled', successful, failed)); return
                 failed += 1
                 owner.events.put(('log', tr('ОШИБКА {0}: {1}').format(target.name, exc)))
             finally:
-                temp.unlink(missing_ok=True)
+                if cleanup_stage:
+                    temp.unlink(missing_ok=True)
             owner.events.put(('progress', index * 100))
+        if recovery and not failed:
+            recovery.finish()
         owner.events.put(('done', successful, failed, str(output)))
     except Exception as exc:
         owner.events.put(('cancelled', successful, failed) if cancel.is_set() else ('fatal', str(exc)))

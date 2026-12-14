@@ -142,7 +142,7 @@ def apply_verified_states(workspace: Path, ids: list[str]) -> dict[str, Any]:
                 backup.mkdir(parents=True, exist_ok=True)
                 backup_file = backup / ('before_sync_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f') + '.json')
                 shutil.copy2(instance.state_path, backup_file)
-                instance.reconcile(posts)
+                instance.reconcile(posts, manual_sync=True)
                 after = {k: v.get('status') for k, v in instance.state.get('items', {}).items()}
                 results[pid] = {'changed': sum(before.get(k) != v for k, v in after.items()), 'backup': str(backup_file)}
             except Exception as exc:

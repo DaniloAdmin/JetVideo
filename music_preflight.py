@@ -2,7 +2,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from hashlib import sha256
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 
 from app_info import resolve_video_tools
 from i18n import tr
@@ -15,6 +15,7 @@ class MusicPreflightBlocked(RuntimeError):
 
 
 _results: OrderedDict[tuple[str, str, bytes, str], MusicResult] = OrderedDict()
+_results_lock = Lock()
 
 
 def _time_label(ms: int) -> str:
@@ -23,12 +24,14 @@ def _time_label(ms: int) -> str:
     return f'{hours:02d}:{minutes:02d}:{seconds:02d}.{ms % 1000:03d}'
 
 
-def preflight_music(ready: Path, credentials: Mapping, stop: Event, log: Callable[[str], None]) -> dict[Path, str]:
+def preflight_music(ready: Path, credentials: Mapping, stop: Event, log: Callable[[str], None],
+                    *, videos=None) -> dict[Path, str]:
     if stop.is_set():
         raise MusicCheckCancelled()
     try:
-        files = sorted((path for path in ready.iterdir() if path.is_file() and path.suffix.lower() in VIDEO_EXTS),
-                       key=lambda path: path.name.casefold())
+        if videos is None:
+            videos = (path for path in ready.iterdir() if path.is_file() and path.suffix.lower() in VIDEO_EXTS)
+        files = sorted(videos, key=lambda path: path.name.casefold())
     except OSError as exc:
         raise MusicPreflightBlocked(tr('Не удалось прочитать папку ready для проверки музыки.')) from exc
     if not files:
@@ -56,16 +59,18 @@ def preflight_music(ready: Path, credentials: Mapping, stop: Event, log: Callabl
                 before = path.stat()
                 digest = fingerprint(path)
                 key = (region, container, account, digest)
-                result = _results.get(key)
+                with _results_lock:
+                    result = _results.get(key)
                 if result is None:
                     result = scanner.scan(path, stop)
                 after = path.stat()
                 if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                     raise MusicCheckError(tr('Видео изменилось во время проверки музыки.'))
-                _results[key] = result
-                _results.move_to_end(key)
-                if len(_results) > 256:
-                    _results.popitem(last=False)
+                with _results_lock:
+                    _results[key] = result
+                    _results.move_to_end(key)
+                    if len(_results) > 256:
+                        _results.popitem(last=False)
         except (MusicCheckError, OSError) as exc:
             if stop.is_set():
                 raise MusicCheckCancelled() from exc

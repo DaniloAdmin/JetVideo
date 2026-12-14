@@ -3,8 +3,16 @@
 !.env.example
 config.json
 state.json
+queue_preview.json
+background.json
+watch-session.json
 profiles.json
 preferences.json
+tiktok-preview.json
+publication-review.sqlite3
+publication-review.sqlite3-*
+season-fingerprints.sqlite3
+season-fingerprints.sqlite3-*
 sync_options.json
 insights_cache.json
 sync_report.json
@@ -30,6 +38,8 @@ logs/
 *.avi
 *.m4v
 *.png
+!/launch_splash.png
+!/build_hooks/launch_motion.png
 !docs/r2-images/*.png
 !docs/buffer-images/*.png
 *.jpg

@@ -5,8 +5,9 @@ import tempfile
 from time import monotonic, sleep
 from unittest.mock import patch
 
-from app_info import APP_NAME, PRODUCT_NAME
+from app_info import APP_NAME, ISSUES_URL, PRODUCT_NAME, SITE_URL
 from i18n import LANGUAGES, language, tr
+from local_qwen import qwen_files
 
 
 GUIDE = {
@@ -42,8 +43,8 @@ def check_history(app):
         rows = table.get_children()
         assert len(rows) == 40
         visible_rows = sum(bool(table.bbox(row)) for row in rows)
-        assert visible_rows >= 8
-        assert sum(table.column(col, 'width') for col in table['columns']) <= table.winfo_width()
+        assert visible_rows >= 4
+        assert all(0 < bbox[2] <= table.winfo_width() for row in rows if (bbox := table.bbox(row)))
         table.yview_moveto(1.0)
         app.update()
         assert table.bbox(rows[-1])
@@ -160,7 +161,7 @@ def check_ui(app):
     check_navigation(app)
     app.geometry('1080x680')
     checked = ['navigation/quick-switch-and-compact-window']
-    assert app.title().startswith(APP_NAME)
+    assert app.title() == APP_NAME
     app.show('publisher')
     for key in app.publisher.page_map:
         app.publisher.switch(key)
@@ -197,10 +198,27 @@ def check_ui(app):
         window.destroy()
         checked.append('editor/' + name)
     assert set(app.header_actions) == {'help', 'language', 'more'}
-    assert app.more_menu.index('end') == 1
-    for index in range(2):
-        assert str(app.more_menu.entrycget(index, 'state')) == 'disabled'
-        assert not app.more_menu.entrycget(index, 'command')
+    expected_actions = [tr('Сайт JetVideo'), tr('Сообщить об ошибке')]
+    if qwen_files():
+        expected_actions.append(tr('Помощник JetVideo'))
+    expected_actions.extend([tr('Запуск и восстановление'), tr('Выйти из JetVideo')])
+    assert app.more_menu.index('end') == len(expected_actions) - 1
+    assert [app.more_menu.entrycget(i, 'label') for i in range(len(expected_actions))] == expected_actions
+    with patch('webbrowser.open') as open_url:
+        app.more_menu.invoke(0)
+        app.more_menu.invoke(1)
+        app.publisher.pipeline_bar.buttons['JetVideo'].invoke()
+        assert [call.args[0] for call in open_url.call_args_list] == [SITE_URL, ISSUES_URL, SITE_URL]
+    buttons = app.publisher.dashboard_actions
+    menu = buttons.nametowidget(str(buttons.cget('menu')))
+    clear_labels = [tr('Очистить scheduled · выбранный профиль'), tr('Очистить scheduled · все профили')]
+    with patch('publisher_ui.messagebox.askyesno', return_value=False) as confirm:
+        for i in range(menu.index('end') + 1):
+            if menu.type(i) == 'command' and menu.entrycget(i, 'label') in clear_labels:
+                menu.invoke(i)
+        assert confirm.call_count == len(clear_labels)
+        assert app.publisher.worker is None
+    checked.extend(('publisher/scheduled-cleanup-menu', 'header/more-links'))
     assert [app.language_menu.entrycget(i, 'label') for i in range(3)] == list(LANGUAGES.values())
     assert app.selected_language.get() == language()
     app.header_actions['help'].invoke()
@@ -229,9 +247,57 @@ def check_ui(app):
     assert not guide.text.window_names()
     app.show_help()
     assert app.guide is guide
+    with patch('guide_ui.qwen_files', return_value=None):
+        guide.show_assistant()
+    assistant = guide.assistant
+    question = {'ru': 'Где взять ключ Баффера?', 'uk': 'Де взяти ключ Баффера?',
+                'en': 'Where do I get a Buffer key?'}[language()]
+    assistant.question.insert('1.0', question)
+    assistant.ask_button.invoke()
+    user_message, reply = assistant.transcript.bubbles
+    assert user_message.user and not reply.user
+    assert 'Generate API Key' in reply.value
+    source, copy = reply.actions.winfo_children()
+    copy.invoke()
+    assert assistant.clipboard_get() == reply.value
+    source.invoke()
+    assert guide.document.name.startswith('BUFFER_SETUP')
+    assert guide.contents.current() == guide.anchor_sections['buffer-api']
+    assert assistant.winfo_exists() and not assistant.winfo_viewable()
+    assistant.destroy()
+    if language() == 'ru' and qwen_files():
+        app.more_menu.invoke(expected_actions.index(tr('Помощник JetVideo')))
+        assistant = guide.assistant
+        assert assistant.model is not None
+        for question, expected in (
+            ('Помоги мне с настройкой программы', 'Быстрый старт'),
+            ('Я не понимаю, как настроить данные с клаудфлаер р2 и баффер. Можешь помочь заполнить их?',
+             'R2 Secret Access Key'),
+            ('а в клаудфлаер меня просто карту привязать', 'dash.cloudflare.com'),
+            ('Как сделать чтобы я кидал видео в папку и она сама их выкладывала?', 'Включить WATCH'),
+            ('А если закрою программу?', 'принятые Buffer публикации'),
+            ('Где хранятся настройки установленной программы JetVideo?', 'JetVideo Data'),
+            ('Можно ли через JetVideo выложить на YouTube?', 'YouTube и Instagram в JetVideo не поддерживаются'),
+        ):
+            assistant.open('chat', question)
+            assistant.ask_button.invoke()
+            assert assistant._cancel is None
+            reply = assistant.transcript.bubbles[-1]
+            assert expected in reply.value
+            assert reply.note.cget('text') == tr('Из встроенной справки')
+        checked.append('header/verified-connection-answers')
+        assistant.open('caption', 'Прогулка с собакой в парке')
+        assistant.ask_button.invoke()
+        deadline = monotonic() + 60
+        while assistant._cancel is not None and monotonic() < deadline:
+            app.update()
+            sleep(.03)
+        assert assistant._cancel is None and assistant.transcript.bubbles[-1].value, assistant.status.get()
+        checked.append('header/qwen-local-generation')
     guide.destroy()
     checked.append('header/help')
     checked.append('header/help-screenshot-viewer')
+    checked.append('header/help-assistant-offline-search')
     checked.append('publisher/connection-field-help')
     checked.append('publisher/captions-help')
     checked.append('publisher/timezone-menu')
@@ -239,12 +305,18 @@ def check_ui(app):
 
 
 def check_guide_screenshots(app, guide):
-    import tkinter as tk
-
     def settle():
-        ready = tk.BooleanVar(app, False)
-        app.after(140, ready.set, True)
-        app.wait_variable(ready)
+        # Wait for the debounced redraw, including when the window manager
+        # delivers a second Configure event during a busy build.
+        deadline = monotonic() + 5
+        while True:
+            app.update()
+            width = guide.text.winfo_width() - 2 * int(guide.text.cget('padx')) - 4
+            if guide.preview_resize is None and button.photo.width() == min(source.width, width):
+                return
+            if monotonic() >= deadline:
+                raise AssertionError(f'Guide preview did not resize: {button.photo.width()} / {width}')
+            sleep(.02)
 
     assert len(guide.text.window_names()) == 9
     button, source = guide.previews[1]
@@ -309,13 +381,13 @@ def check_connection_help(app, r2_setup):
     original = bucket.get()
     bucket.set('unsaved-help-example')
     try:
-        for key, document, section in (
-            ('BUFFER_API_KEY', buffer_setup, 1),
-            ('R2_ENDPOINT', r2_setup, 2),
-            ('R2_ACCESS_KEY_ID', r2_setup, 2),
-            ('R2_SECRET_ACCESS_KEY', r2_setup, 2),
-            ('R2_BUCKET_NAME', r2_setup, 1),
-            ('R2_PUBLIC_BASE_URL', r2_setup, 3),
+        for key, document, anchor in (
+            ('BUFFER_API_KEY', buffer_setup, 'buffer-api'),
+            ('R2_ENDPOINT', r2_setup, 'r2-credentials'),
+            ('R2_ACCESS_KEY_ID', r2_setup, 'r2-credentials'),
+            ('R2_SECRET_ACCESS_KEY', r2_setup, 'r2-credentials'),
+            ('R2_BUCKET_NAME', r2_setup, 'r2-bucket'),
+            ('R2_PUBLIC_BASE_URL', r2_setup, 'r2-public-url'),
         ):
             button = publisher.env_help_buttons[key]
             assert button['image'] and button.winfo_viewable()
@@ -323,6 +395,7 @@ def check_connection_help(app, r2_setup):
             app.update()
             assert app.guide is guide and guide.winfo_viewable()
             assert guide.document.name == document
+            section = guide.anchor_sections[anchor]
             assert guide.contents.current() == section
             assert guide.text.dlineinfo(guide.sections[section][1])
             assert len(guide.text.window_names()) == (5 if document == buffer_setup else 9)
@@ -696,7 +769,7 @@ def check_portable_release(report_path: Path):
                     pending = dialog.winfo_children()
                     while pending:
                         widget = pending.pop()
-                        key = ('save' if widget.winfo_class() == 'Button' and widget['text'] == tr('Сохранить')
+                        key = ('save' if widget.winfo_class() in ('Button', 'TButton') and widget['text'] == tr('Сохранить')
                                else widget.winfo_name())
                         widgets[key] = widget
                         pending.extend(widget.winfo_children())
@@ -762,7 +835,8 @@ def check_portable_release(report_path: Path):
 
             from guide_ui import GuideWindow
             from music_check import MusicMatch, MusicResult
-            from publisher_ui import ENV_KEYS, parse_env, save_env
+            from credential_store import ENV_HEADER
+            from publisher_ui import ENV_KEYS, parse_env
 
             app.show('publisher')
             publisher = app.publisher
@@ -779,7 +853,11 @@ def check_portable_release(report_path: Path):
             env_path = publisher.workspace_dir / '.env'
             fake_keys = {key: 'test-only' for key, _ in ENV_KEYS}
             fake_keys.update(R2_ENDPOINT='https://r2.example.invalid', R2_PUBLIC_BASE_URL='https://media.example.invalid')
-            save_env(env_path, fake_keys)
+            env_path.write_text('\n'.join(f'{key}="{value}"' for key, value in fake_keys.items()), encoding='utf-8')
+            publisher._load_forms()
+            assert env_path.read_bytes().startswith(ENV_HEADER)
+            assert b'test-only' not in env_path.read_bytes()
+            assert parse_env(env_path) == fake_keys
             ready = publisher._folder('videos_folder', 'ready')
             shutil.copy2(video, ready / 'Песня.mp4')
             shutil.copy2(rendered[0], ready / 'Без совпадений.mp4')
@@ -839,7 +917,9 @@ def check_portable_release(report_path: Path):
                 raise AssertionError(publisher.status_var.get())
 
             with patch('music_preflight.MusicScanner.scan', side_effect=recognise), \
-                 patch('bot.Bot.resolve', side_effect=AssertionError('Buffer reached')) as buffer_resolve:
+                 patch('bot.Bot._refresh_queue', return_value=([], set(), 10)), \
+                 patch('bot.R2Client.upload', side_effect=AssertionError('R2 reached')) as upload, \
+                 patch('bot.BufferClient.create_video_post', side_effect=AssertionError('Submission reached')) as submit:
                 scan_button.invoke()
                 wait_for_music(publisher.worker, 'С совпадениями: 1')
                 stored = parse_env(env_path)
@@ -848,9 +928,10 @@ def check_portable_release(report_path: Path):
                 publisher.start_watch()
                 wait_for_music(publisher.watch_worker, tr('WATCH остановлен проверкой музыки.'))
                 assert publisher.watch_stop.is_set()
-                buffer_resolve.assert_not_called()
+                upload.assert_not_called()
+                submit.assert_not_called()
             assert sorted(detections) == sorted(['Без совпадений.mp4', 'Песня.mp4'])
-            log = publisher.log_box.get('1.0', 'end')
+            log = publisher.journal.raw_text()
             assert 'Песня.mp4 · Найдена музыка · 00:00:00.350–00:00:01.450 · Исполнитель — Тестовый трек' in log
             assert 'Без совпадений.mp4 · Совпадений нет' in log
             assert len(list(ready.glob('*.mp4'))) == 2

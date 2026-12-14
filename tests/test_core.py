@@ -28,7 +28,6 @@ def test_env_roundtrip(tmp_path):
     keys = {k: f"value_{i}#&" for i, (k, _) in enumerate(app.ENV_KEYS)}
     app.save_env(tmp_path / ".env", keys)
     assert app.parse_env(tmp_path / ".env") == keys
-    assert "#&" in (tmp_path / ".env").read_text()
 
 
 def test_workspace_requires_explicit_selection(tmp_path, monkeypatch):

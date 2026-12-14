@@ -4,24 +4,25 @@
 
 **JetVideo splits long videos into numbered clips, adds timed banners, and generates Russian or Ukrainian subtitles offline.** Send finished clips to a TikTok publishing queue through Buffer and Cloudflare R2.
 
-## Download JetVideo 1.1.2 for Windows
+## Download JetVideo 1.2.0 for Windows 10 and 11 (64-bit)
 
-- **Lightweight portable ZIP (219 MiB).** Includes Whisper Base for offline subtitles. Extract the ZIP and open `JetVideo.exe`. [Download the Windows x64 ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64.zip)
-- **Full portable 7z.** Includes Whisper Base, Small and unquantized Large v3 for offline subtitles. Save both volumes to the same folder, open `.001` in 7-Zip, extract the archive, and run `JetVideo.exe`. [Part 1](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64-Full.7z.001) · [Part 2](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Windows-x64-Full.7z.002) · [7-Zip](https://www.7-zip.org/)
-- **Windows installer (208 MiB).** Run Setup, choose an installation folder and use the included Whisper Base for subtitles. During setup you can also download Whisper Large v3 for subtitles (about 3.1 GB) and Qwen3.5-2B for the local assistant (about 1.3 GB). [Download JetVideo-Setup.exe](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-Setup.exe)
+- **[Windows installer](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.2.0/JetVideo-Setup.exe)**. Choose a writable folder. Select Qwen3.5-2B for local assistance, Whisper Large v3 for speech recognition or NVIDIA CUDA for faster transcription. Optional downloads require internet access.
+- **[Lightweight ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.2.0/JetVideo-1.2.0-Windows-x64.zip)**. Extract the entire archive and run JetVideo.exe. Includes Whisper Base.
+- **Full portable 7z**. Save [part 1](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.2.0/JetVideo-1.2.0-Windows-x64-Full.7z.001) and [part 2](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.2.0/JetVideo-1.2.0-Windows-x64-Full.7z.002) together. Open .001 in 7-Zip, extract the archive and run JetVideo.exe. Includes Whisper Base, Small and Large v3.
 
-All three options support 64-bit Windows 10 and 11 and include FFmpeg, FFprobe and the Silero speech filter. The editor and its illustrated help are available in English, Ukrainian and Russian. [Release notes, checksums and source archives](https://github.com/DaniloAdmin/JetVideo/releases/tag/v1.1.2)
+All editions include FFmpeg, FFprobe and Silero. Before upgrading, close JetVideo and back up JetVideo Data and any external workspaces. [Release notes, source and checksums](https://github.com/DaniloAdmin/JetVideo/releases/tag/v1.2.0)
 
-## What's new in 1.1.2
+## What's new in 1.2.0
 
-- **Optional music check.** Scan the ready folder through ACRCloud from **More actions**, with an in-app setup guide and optional checks before posting.
-- **Subtitle editing.** Check Russian or Ukrainian spelling, add, delete or reorder phrases, and extend the time captions stay visible.
-- **Fast splitting.** With banners off, keyframe mode copies the video and audio without re-encoding. Clip durations can vary with keyframe spacing.
+- Per-account activity log with optional caption, hashtag and time approval before sending to Buffer.
+- Season folder processing with playback and review of uncertain matches.
+- Interrupted task recovery, faster transcription and improved word timing after pauses.
 
 Editing works without an account. TikTok scheduling requires your own Buffer account with a connected TikTok channel and a Cloudflare R2 bucket.
 
 **Cloudflare R2 for TikTok publishing.** R2 Standard includes 10 GB of storage throughout the month and a monthly allowance of requests at no charge. To activate R2, add a supported bank card or another accepted payment method in Cloudflare. Cloudflare charges for storage or requests above the free limits. [R2 pricing](https://developers.cloudflare.com/r2/pricing/#free-tier) · [Cloudflare payment methods](https://developers.cloudflare.com/billing/get-started/create-billing-profile/)
 
+<a name="quick-start"></a>
 ## Quick start
 
 **Split a video.** Open **Video Editor** and click **Add videos**. Select **Split into parts**. For two-minute clips, use `00:02:00` and `Part {part}`. Choose an output folder and click **Start splitting**.
@@ -32,13 +33,17 @@ Editing works without an account. TikTok scheduling requires your own Buffer acc
 
 Click the **globe** in the top right to switch languages. JetVideo remembers your choice. Click **?** or press **F1** to open this guide. Use the drop-down at the top to jump to a section.
 
+<a name="first-run"></a>
 ## First run on Windows
+
+The JetVideo installer and ZIP build are for Windows. There is no mobile or macOS build.
 
 1. Open **JetVideo.exe** and add a video in **Video Editor**.
 2. Open **Publishing** to set up posting. Select **Yes** to create a workspace under `JetVideo Data`, or **No** to choose a different workspace.
-3. Keep `tools` beside the EXE. The archives use `JetVideo.portable` and Setup adds `JetVideo.installed`. Keep the marker that came with your copy beside the EXE.
+3. Keep `JetVideo.portable` and `tools` beside the EXE so it finds its tools and stores this copy's settings separately.
 4. To use your own folders for a publishing profile, open **Publishing** → **Schedule** → **ready / scheduled / posted folders**. Give each profile its own folders. Changing a path leaves existing videos in their current location.
 
+<a name="split-videos"></a>
 ## Split videos
 
 For a quick export, choose **No banners** and enable **Fast, at keyframes (approximate duration)**. JetVideo copies the video and audio without re-encoding. Each new clip starts at the next available keyframe, so lengths can vary. Clear the checkbox when you need exact cuts.
@@ -46,9 +51,19 @@ For a quick export, choose **No banners** and enable **Fast, at keyframes (appro
 1. Click **Add videos**. To select files already in a profile's `ready` folder, use **⋯ → From Publishing** in the source video panel. Choose **Split into parts**.
 2. Set **Part duration** and **Filename template**. Use seconds, `MM:SS` or `HH:MM:SS` for duration. For a series already in progress, change **Starting number**. `Part {part:03d}` creates `Part 001.mp4`, `Part 002.mp4` and so on. Numbering continues across source files in list order.
 3. Choose **No banners**, **Overlay banners** or **Freeze-frame banners**. When using banners, click **Add banner**, pick a file and set its start time. `00:00:30` starts the banner 30 seconds into **each part**. An overlay keeps the clip's duration. A freeze-frame adds time to the clip.
-4. To keep the short clip at the end, leave **Keep the final short clip** checked. A banner scheduled outside that clip is skipped. Check **Log** for details.
+4. Fast splitting always keeps the final short clip. In accurate mode, use **Keep the final short clip** to control whether it is saved. A banner scheduled outside that clip is skipped. Check **Log** for details.
 5. Pick the output folder and click **Start splitting**. When done, click **Open folder** or **Send to Publishing** to copy the output into one or more profiles' `ready` folders. Start scheduling from **Publishing**.
 
+<a name="episode-trim"></a>
+## Remove an opening or ending
+
+1. Drop a folder of episodes from one season into Video Editor and choose a separate output folder.
+2. Select **Remove opening and ending** for automatic processing or **Review cuts** to inspect the boundaries first. For best results, include several episodes with the same themes.
+3. Choose an episode and a section. Seek to the desired time and press Play. Click the video to pause or resume. Adjust the boundaries and select only sections to remove. Check uncertain repeats across all episodes before confirming.
+
+JetVideo uses chapters, frame similarity and available timestamps. Lookups may send a title derived from the filename, series ID, episode number and duration to AniList and AniSkip. The video stays on your computer. Check the result manually when themes change.
+
+<a name="subtitles"></a>
 ## Add subtitles to a whole video
 
 1. Open **Video Editor → Subtitles** and click **Transcribe speech**. If there is no video selected, choose one when prompted and transcription will start. Finished subtitles appear in the phrase list. Click **Load SRT** to open existing subtitles.
@@ -59,7 +74,16 @@ For a quick export, choose **No banners** and enable **Fast, at keyframes (appro
 
 **Speech only** is on by default. It skips audio without detected speech and removes standalone fillers such as “ах” and “ух” from automatic subtitles. Singing may still be detected as speech, and very quiet speech may be missed. Clear the checkbox to transcribe the full audio track. The bundled speech filter uses Silero. [Silero model for whisper.cpp](https://huggingface.co/ggml-org/whisper-vad/blob/main/ggml-silero-v5.1.2.bin)
 
-Whisper detects the language automatically. To set it yourself, choose Russian or Ukrainian in the settings menu. In the full edition you can choose between Base, Small and Large v3 in the same menu. Long videos are processed in sections, and subtitle timecodes refer to the original video. Progress appears at the bottom of the window.
+This lightweight build uses Whisper Base and detects the language automatically. To set it yourself, choose Russian or Ukrainian in the settings menu. Long videos are processed in sections, and subtitle timecodes refer to the original video. Progress appears at the bottom of the window.
+
+<a name="acceleration"></a>
+## NVIDIA subtitle acceleration
+
+For speech recognition, select NVIDIA CUDA in Setup. Accelerated MP4 export requires FFmpeg with NVENC. The included FFmpeg has no NVENC encoder. If you have a compatible build, put the full path to its ffmpeg.exe on one line in tools/subtitle-nvenc.txt in the application folder. With stock tools, export runs on the CPU.
+
+Choose a transcription device in the gear menu. **Device · Auto** uses the optional NVIDIA CUDA component when installed. If unavailable, it retries the current section on the CPU and keeps completed sections. **NVIDIA CUDA** requires an NVIDIA GPU and stops on failure. **Processor (CPU)** uses the original engine. The progress line shows the device in use. Model selection, speech filtering and MP4 export are separate settings.
+
+Choose **Export with NVIDIA** for accelerated export. The progress line shows **NVDEC + CUDA + NVENC** when the GPU, video format and FFmpeg build support hardware overlays. If CUDA fails, JetVideo retries the current section with standard overlays and NVENC encoding. If NVENC is unavailable, export starts on the CPU. Compatible AAC tracks are copied without re-encoding.
 
 Click **Check spelling** to mark words in the selected or detected language. Right-click a marked word for suggested replacements. This works on automatic subtitles and imported SRT files. Replacing a word keeps the phrase's timecodes.
 
@@ -67,6 +91,15 @@ Automatic subtitles follow sentence boundaries and nearby pauses. The preview an
 
 Automatic captions stay visible for up to 0.8 seconds after a line ends. If the next line starts earlier, it takes over at its start time. For existing subtitles, load the SRT and choose **Extend SRT display time** from the settings menu.
 
+<a name="recovery"></a>
+## Resume after a power outage
+
+- Open **Video Editor → Subtitles**. JetVideo restores the latest draft, including phrases and styling. Keep the source video at its original path.
+- Click **Resume transcription**. Whisper reuses completed blocks and repeats the unfinished block. Use the same model and transcription settings.
+- Click **Resume MP4 export**. Long exports keep completed sections of about five minutes of video. Sections stay in `.jetvideo-export-recovery` next to the final MP4 until assembly finishes. Short exports restart using the saved draft.
+- In the video splitter, click **Resume splitting**. Accurate splitting starts with the first unfinished part. Fast splitting may reread the interrupted source while keeping finished files and their numbering.
+
+<a name="banners"></a>
 ## Add banners to whole videos
 
 1. Choose **Whole video with banners** and add source videos. Click **Add banner** to select a video, PNG or JPEG.
@@ -94,10 +127,25 @@ Open **Publishing** → **Connections** and fill in these fields.
 
 Buffer must be able to fetch the video at its public URL. Enable public access or configure your own domain on R2. Give JetVideo read, write and delete access scoped to the selected bucket. **Test connections** queries Buffer, writes a small test object to R2, checks public access and removes the object.
 
-Keys are saved in the workspace's local `.env` file. Protect the folder with your Windows user account and keep the file and your backups private. [Blank configuration example](.env.example).
+Windows encrypts the saved workspace `.env` for the current user. JetVideo encrypts existing keys when you open Publishing. On another PC or Windows account, re-enter your keys under Connections. Keep the workspace and backups private. [Blank configuration example](.env.example).
+
+<a name="accounts"></a>
+## Profiles and TikTok channels
 
 Open **Accounts**. Use **New account** to create a profile and **Link Buffer** → **Find in Buffer** to select and save a TikTok channel. Repeat for each channel. Profiles share Buffer and R2 connections and have separate queues, folders, schedules and history. Use **Archive / restore** to hide unused profiles. **Delete profile** removes the profile from JetVideo and leaves its files and Buffer posts in place.
 
+JetVideo publishes to TikTok through a linked Buffer channel. JetVideo does not support YouTube or Instagram even if those channels are present in Buffer.
+
+<a name="single-publication"></a>
+## Publish one video
+
+Select a connected Buffer channel. Demo mode sends nothing. Direct TikTok access requires separate configuration.
+
+1. Open Publishing → Dashboard and click Publish to TikTok.
+2. Select a video and channel. Review the caption and cover frame. Choose visibility and timing if available.
+3. Verify the account before sending. Use Check status to see the result.
+
+<a name="first-publication"></a>
 ## Schedule a post
 
 1. Select a profile and open **Schedule**. Click **Time zone** and choose a city or region. You can search for `Kyiv`, `New York`, or `UTC`. Set publishing windows and a queue limit, then click **Save schedule**. JetVideo schedules one video per window at a random time within it.
@@ -105,6 +153,38 @@ Open **Accounts**. Use **New account** to create a profile and **Link Buffer** �
 3. Set up a caption template and preview the result. [Captions and tags](#captions-and-tags)
 4. Return to **Dashboard** and select **More actions → Preview**. After review, click **Fill queue** and confirm. For all active profiles, use **More actions → Fill queue · all accounts**. **Start WATCH** repeats this for the active profile at the configured interval while JetVideo is open.
 5. Check the post in Buffer and TikTok. In **Posting history → More actions**, click **Check Buffer** to refresh its state. A video goes from `scheduled` to `posted` after Buffer reports `sent`.
+
+<a name="approval"></a>
+## Approve posts before sending
+
+1. On the Dashboard, enable **Require approval before sending** before starting WATCH or filling the queue. This applies to all profiles. Posts already sent to Buffer keep their schedule.
+2. Open **Activity log** and click a pending filename under the intended account. Check the video, date and time, caption and hashtags.
+3. Save a draft to decide later or select **Approve and send** to submit the post to Buffer. Removing a pending file moves it to ready/removed.
+
+<a name="watch"></a>
+## Automatic posting and the ready folder
+
+After connecting the services and linking a TikTok channel, select the profile in **Publishing**. Open **Dashboard → More actions → ready** and put your finished videos there. You can also drag videos onto the **Queue** card. Click **Start WATCH**. While JetVideo is open, it checks the folder and fills the Buffer queue according to the schedule. Posts already accepted by Buffer stay in its queue after JetVideo closes.
+
+To withdraw a video before submission, select it in **Queue** and click **Remove** or press **Delete**. The log also shows **Remove** next to each video awaiting approval. The file moves to `ready/removed`, where you can move it back to `ready`.
+
+Each profile has its own WATCH. Start or stop the selected profile on the Dashboard. Use **More actions** to control all accounts. If a music check stops one profile, the others keep running.
+
+Open **… → Startup and recovery** for three independent options. All are off by default.
+
+- **Start at Windows sign-in** opens JetVideo when you sign in to your Windows account.
+- **Minimize to tray** keeps WATCH running when you click the close button. Click the icon by the clock to reopen the window. Choose **Quit JetVideo** to exit.
+- **Resume WATCH after a crash** restarts previously running profiles on the next launch if channel assignments and approval settings still match. With approval off, videos can go straight to Buffer. Stopping WATCH manually or quitting through the menu keeps it off.
+
+To resume an interrupted split, transcription or subtitle export, select the unfinished task in the same window. Keep the source video in its original location.
+
+<a name="queue-cleanup"></a>
+## Clear the scheduled folder
+
+Open **Publishing → Dashboard → More actions**. Choose **Clear scheduled · selected profile** or **Clear scheduled · all profiles** and review the paths before confirming. This deletes the local top-level files. Buffer posts, JetVideo history, and subfolders are kept.
+
+<a name="history"></a>
+## Posting history and statuses
 
 Open **Posting history** from **Dashboard** or the sidebar. Search by filename or part number. Double-click a row or select it and click **Details** to see the full filename, status, date and part number.
 
@@ -143,6 +223,8 @@ TikTok evaluates uploads separately. Check your rights to use the audio and vide
 <a name="captions-and-tags"></a>
 ## Captions and tags
 
+Open Publishing → Captions and tags. Add hashtags with # separated by spaces in the right field, for example `#video #clips`. Insert `{hashtags}` into the template on the left and click Save captions and tags.
+
 Open **Publishing → Captions and tags** for the profile you want. Write the post caption on the left and the hashtag sets on the right.
 
 ### Caption templates
@@ -174,18 +256,26 @@ If you enter multiple templates and sets, JetVideo picks one of each independent
 
 Click **Caption preview** and enter a filename and a sample part number, such as `7`. If it looks right, click **Save captions and tags**. If you are setting up your first post, check that the services are connected. [Connect Buffer and Cloudflare R2](#connections)
 
+<a name="models"></a>
+## Whisper models and the Qwen assistant
+
+The installer includes Whisper Base and offers optional Qwen3.5-2B, NVIDIA CUDA and Whisper Large v3 components. Large v3 appears as **Maximum accuracy** in the subtitle editor’s gear menu, where you can also choose Ukrainian or Russian. Open Qwen via **⋯ → JetVideo assistant** for writing and help. Use the Publishing tab to submit videos.
+
+<a name="statistics"></a>
 ## Statistics and sync
 
 Open **Statistics** and click **Refresh all**. Metrics come from Buffer. A dash indicates missing data, and an asterisk marks an incomplete total. [Buffer metrics documentation](https://developers.buffer.com/guides/post-metrics).
 
 Go to **Sync** → **Check all accounts** to compare saved posts with Buffer. Review the results before using **Apply Buffer statuses**. To check one profile, use **Posting history → More actions → Check Buffer**.
 
+<a name="workspace"></a>
 ## Data, logs and updates
 
-The archives and installer keep settings in `JetVideo Data` beside the EXE, with `data` as the default workspace. Processing and publishing have separate logs.
+Both the installer and the portable ZIP keep settings in `JetVideo Data` beside the EXE, with `data` as the default workspace. If you chose a workspace on another drive, its profiles and history are stored there. Processing and publishing have separate logs.
 
-To update, stop WATCH, close JetVideo and back up your workspace and editor preferences. Run the new Setup for an installed copy or extract the complete new archive, including `tools`, for a portable copy. To reuse an existing workspace, choose it when opening **Publishing** for the first time or use **Activity log → Connect folder**. **Move to another drive** copies the workspace and keeps the original folder.
+To update, stop WATCH, close JetVideo and back up your workspace and editor preferences. Extract the entire new ZIP with its `tools` folder. To reuse an existing workspace, choose it when opening **Publishing** for the first time or use **Activity log → Connect folder**. **Move to another drive** copies the workspace and keeps the original folder.
 
+<a name="troubleshooting"></a>
 ## Troubleshooting
 
 | Problem | What to check |
@@ -204,10 +294,10 @@ To update, stop WATCH, close JetVideo and back up your workspace and editor pref
 
 - **?** opens this guide. **F1** opens it from either main screen.
 - The **globe** switches between English, Ukrainian and Russian.
-- **⋯** contains placeholders for support and donations.
+- **⋯** opens the site, issue tracker, startup and recovery settings, assistant (with Qwen installed) and quit command.
 
 ## Development and license
 
-The portable editions use CPython 3.14.10 x64 with Tkinter. [Installer source and build instructions](https://github.com/DaniloAdmin/JetVideo/releases/download/v1.1.2/JetVideo-1.1.2-Installer-source.zip). `requirements-build.lock` contains the build dependencies. Run `python -m pytest -q` for tests or `build_windows.bat` to build the EXE and run its smoke test.
+The release uses CPython 3.12.14 x64 with Tkinter. `requirements-build.lock` contains the build dependencies. Run `python -m pytest -q` for tests or `build_windows.bat` to build the EXE and run its smoke test.
 
-JetVideo 1.1.2 corresponds to the `v1.1.2` tag. Copyright © 2026 axegaoo. The JetVideo code is licensed under the GNU GPL, version 3 only (`GPL-3.0-only`). Keep the applicable notices when redistributing copies and make corresponding source available as required when distributing binaries. [License](LICENSE) · [Copyright](COPYRIGHT.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+JetVideo 1.2.0 corresponds to the `v1.2.0` tag. Copyright © 2026 axegaoo. The JetVideo code is licensed under the GNU GPL, version 3 only (`GPL-3.0-only`). Keep the applicable notices when redistributing copies and make corresponding source available as required when distributing binaries. [License](LICENSE) · [Copyright](COPYRIGHT.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

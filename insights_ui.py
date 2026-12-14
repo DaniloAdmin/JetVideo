@@ -10,7 +10,9 @@ from tkinter import ttk, messagebox
 
 import insights
 import portfolio
+from card_list import CardList
 from publisher_colors import BG, PANEL, FG, MUTED, FONT
+from ui_widgets import switch_button
 
 
 def _number(value):
@@ -53,23 +55,38 @@ class InsightsMixin:
             v = tk.StringVar(value='—')
             tk.Label(card, textvariable=v, bg=PANEL, fg=FG, font=(FONT, 17, 'bold')).pack(anchor='w', padx=11, pady=(0, 12))
             self.insights_values[key] = v
-        listing = self.panel(page, tr('Опубликованные видео'), tr('Сортировка по просмотрам, аккаунтам и реакции — нажми заголовок столбца'))
+        listing = self.panel(page, tr('Опубликованные видео'))
         listing.pack(fill='both', expand=True)
+        self._insights_sort = ('date', True)
+        sort_bar = tk.Frame(listing, bg=PANEL)
+        sort_bar.pack(fill='x', padx=18, pady=(0, 6))
+        self.label(sort_bar, tr('Сортировка'), 9, MUTED).pack(side='left', padx=(0, 8))
+        settings = {
+            'account': tr('АККАУНТ'), 'date': tr('ДАТА'), 'part': tr('ЧАСТЬ'),
+            'text': tr('ПОДПИСЬ'), 'views': tr('ПРОСМОТРЫ'), 'reactions': tr('ЛАЙКИ'),
+            'comments': tr('КОММ.'), 'shares': tr('ОТПРАВКИ'), 'reposts': tr('РЕПОСТЫ'),
+        }
+        sort_keys = tuple(settings)
+        selector = ttk.Combobox(sort_bar, values=tuple(settings.values()), width=16, state='readonly')
+        selector.current(sort_keys.index('date'))
+        selector.pack(side='left')
+        selector.bind('<<ComboboxSelected>>', lambda _event: self._sort_insights(sort_keys[selector.current()]))
+        self.insights_sort_direction = self.button(
+            sort_bar, '↓', lambda: self._sort_insights(self._insights_sort[0]), 'ghost', 9,
+        )
+        self.insights_sort_direction.pack(side='left', padx=(6, 0))
         area = tk.Frame(listing, bg=PANEL)
         area.pack(fill='both', expand=True, padx=14, pady=(0, 14))
-        cols = ('account','date','part','text','views','reactions','comments','shares','reposts')
-        self.insights_tree = ttk.Treeview(area, columns=cols, show='headings', style='Modern.Treeview')
-        settings = [('account',tr('АККАУНТ'),115),('date',tr('ДАТА'),115),('part',tr('ЧАСТЬ'),65),
-                    ('text',tr('ПОДПИСЬ'),210),('views',tr('ПРОСМОТРЫ'),100),('reactions',tr('ЛАЙКИ'),85),
-                    ('comments',tr('КОММ.'),80),('shares',tr('ОТПРАВКИ'),95),('reposts',tr('РЕПОСТЫ'),90)]
-        for key, heading, width in settings:
-            self.insights_tree.heading(key, text=heading, command=lambda k=key: self._sort_insights(k))
-            self.insights_tree.column(key, width=width, minwidth=65, anchor='e' if key in insights.METRIC_NAMES else 'w')
+        metrics = ('views', 'reactions', 'comments', 'shares', 'reposts')
+        self.insights_tree = CardList(
+            area, columns=sort_keys, title='text', tags=('account',), detail=('date', 'part'), metrics=metrics,
+        )
+        for key in ('part', *metrics):
+            self.insights_tree.heading(key, text=settings[key])
         sb = ttk.Scrollbar(area, orient='vertical', command=self.insights_tree.yview)
         self.insights_tree.configure(yscrollcommand=sb.set)
         self.insights_tree.pack(side='left', fill='both', expand=True)
         sb.pack(side='right', fill='y')
-        self._insights_sort = ('date', True)
         self._insights_report = None
         self._insights_rows = []
         self._update_profile_filters()
@@ -87,10 +104,8 @@ class InsightsMixin:
         self.sync_auto = tk.BooleanVar(value=False)
         self._auto_sync_last = time.monotonic()
         self._load_sync_prefs()
-        tk.Checkbutton(intro, text=tr('Автопроверка каждые 30 минут (только чтение, без автоматического возврата)'),
-                       variable=self.sync_auto, command=self._save_sync_prefs, bg=PANEL, fg=MUTED,
-                       activebackground=PANEL, activeforeground=FG, selectcolor=PANEL,
-                       font=(FONT, 9), cursor='hand2').pack(anchor='w', padx=19, pady=(0, 8))
+        switch_button(intro, tr('Автопроверка каждые 30 минут (только чтение, без автоматического возврата)'),
+                      self.sync_auto, self._save_sync_prefs).pack(anchor='w', padx=19, pady=(0, 8))
         self.after(60000, self._auto_sync_tick)
         self.sync_note = tk.StringVar(value=tr('После сканирования выбери отсутствующие публикации, которые нужно восстановить.'))
         tk.Label(intro, textvariable=self.sync_note, bg=PANEL, fg=MUTED, font=(FONT, 10),
@@ -101,11 +116,13 @@ class InsightsMixin:
         area = tk.Frame(listing, bg=PANEL)
         area.pack(fill='both', expand=True, padx=14, pady=(0, 15))
         cols = ('account', 'part', 'local', 'remote', 'issue', 'post')
-        self.sync_tree = ttk.Treeview(area, columns=cols, show='headings', style='Modern.Treeview', selectmode='extended')
-        for key, title, width in [('account',tr('АККАУНТ'),150), ('part',tr('ЧАСТЬ'),80), ('local',tr('В JETVIDEO'),120),
-                                   ('remote',tr('В BUFFER'),140), ('issue',tr('СИТУАЦИЯ'),220), ('post',tr('ID ПОСТА'),230)]:
+        self.sync_tree = CardList(
+            area, columns=cols, title='issue', tags=('account',), detail=('part', 'local', 'remote'),
+            metrics=('post',), selectmode='extended',
+        )
+        for key, title in [('part', tr('ЧАСТЬ')), ('local', tr('В JETVIDEO')),
+                           ('remote', tr('В BUFFER')), ('post', tr('ID ПОСТА'))]:
             self.sync_tree.heading(key, text=title)
-            self.sync_tree.column(key, width=width, minwidth=70)
         sb = ttk.Scrollbar(area, orient='vertical', command=self.sync_tree.yview)
         self.sync_tree.configure(yscrollcommand=sb.set)
         self.sync_tree.pack(side='left', fill='both', expand=True)
@@ -171,6 +188,7 @@ class InsightsMixin:
     def _sort_insights(self, key):
         previous, desc = self._insights_sort
         self._insights_sort = (key, not desc if previous == key else key in ('date','views','reactions','comments','shares','reposts'))
+        self.insights_sort_direction.configure(text='↓' if self._insights_sort[1] else '↑')
         self._render_insights()
 
     def _render_insights(self):
@@ -189,8 +207,7 @@ class InsightsMixin:
             return (0, value)
         rows.sort(key=rank, reverse=desc)
         self._insights_rows = rows
-        for item in self.insights_tree.get_children():
-            self.insights_tree.delete(item)
+        self.insights_tree.delete(*self.insights_tree.get_children())
         for n, row in enumerate(rows):
             m = row['metrics']
             date = str(row['date'])[:10]
@@ -230,8 +247,7 @@ class InsightsMixin:
         self.worker.start()
 
     def _render_sync(self):
-        for item in self.sync_tree.get_children():
-            self.sync_tree.delete(item)
+        self.sync_tree.delete(*self.sync_tree.get_children())
         self._sync_rows = {}
         titles = {'missing':tr('Пост отсутствует'), 'conflict':tr('Есть другая публикация'),
                   'published':tr('Уже опубликован'), 'failed':tr('Ошибка отправки'),
@@ -260,7 +276,7 @@ class InsightsMixin:
             return
         selected = [self._sync_rows[i] for i in self.sync_tree.selection() if i in self._sync_rows]
         if not selected:
-            messagebox.showinfo(tr('Возврат'), tr('Выдели отсутствующие посты в таблице (Ctrl для нескольких).'), parent=self)
+            messagebox.showinfo(tr('Возврат'), tr('Выдели отсутствующие посты в списке (Ctrl для нескольких).'), parent=self)
             return
         if any(r['category'] != 'missing' or not r['part'].isdigit() for r in selected):
             messagebox.showwarning(tr('Возврат'), tr('Возвращать можно только строки «Пост отсутствует». Остальные публикации не изменены.'), parent=self)

@@ -7,6 +7,8 @@
 <a name="buffer-api"></a>
 ## 1. Откройте настройки API
 
+В Buffer откройте Settings → API → Personal Access, нажмите + New Key, а затем Generate API Key. Скопируйте ключ и вставьте его в поле Buffer API Key в разделе «Публикации → Подключения».
+
 1. В Buffer нажмите на значок профиля или название организации в левом нижнем углу. Выберите **Settings**. Если в этом меню уже есть **API**, можно сразу нажать на него.
 
 ![Меню профиля Buffer с пунктом Settings](buffer-images/01-open-settings.png)

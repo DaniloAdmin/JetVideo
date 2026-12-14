@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from i18n import tr
 import argparse
+import hashlib
+from itertools import groupby
 import json
 import os
 import random
@@ -14,6 +16,8 @@ import threading
 from media_files import video_id, fingerprint, stable_file, validate_folders
 from music_check import MusicCheckCancelled
 from music_preflight import MusicPreflightBlocked, preflight_music
+from profiles import DEFAULT_PROFILE_ID
+from publication_review import ReviewError, ReviewItem, ReviewQueue, review_video, validate_review_fields
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
@@ -22,11 +26,9 @@ from typing import Any
 import mimetypes
 from urllib.parse import quote
 
-import boto3
 import requests
-from boto3.s3.transfer import TransferConfig
 from botocore.exceptions import BotoCoreError, ClientError
-from dotenv import dotenv_values
+from credential_store import CredentialError, load_env
 from threading import Event
 from typing import Callable
 
@@ -109,19 +111,42 @@ def part_from_text(text: str) -> int | None:
             return int(m.group(1))
     return None
 
-def list_videos(folder: Path) -> list[tuple[int, Path]]:
-    chosen: dict[int, Path] = {}
+def _video_order(row):
+    part, path = row
+    name = path.name.casefold()
+    natural = tuple(int(s) if i % 2 else s for i, s in enumerate(re.split(r'(\d+)', name)))
+    return (part if part < 10**18 else 10**18, natural, name, path.name)
+
+
+def list_videos(folder: Path, *, include_originals=False) -> list[tuple[int, Path]]:
     if not folder.exists():
         return []
-    for p in sorted(folder.iterdir()):
-        if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
-            continue
-        part = video_id(p)
-        is_ad = p.stem.lower().endswith("_with_ad")
-        if part not in chosen or (is_ad and not chosen[part].stem.lower().endswith("_with_ad")):
-            chosen[part] = p
-    return sorted(chosen.items(), key=lambda row: (row[0] >= 10**18,
-                  row[1].name.casefold() if row[0] >= 10**18 else row[0]))
+    rows = sorted(((video_id(p), p) for p in folder.iterdir()
+                   if p.suffix.lower() in VIDEO_EXTS and p.is_file()), key=_video_order)
+    if include_originals:
+        return rows
+    return [(n, p) for n, paths in video_groups(rows) for p in paths]
+
+
+def video_groups(rows):
+    """Keep every collision visible, except for an exact original/banner pair."""
+    for part, group in groupby(rows, key=lambda row: row[0]):
+        paths = [p for _, p in group]
+        if len(paths) == 2 and part < 10**18:
+            plain, ad = sorted(paths, key=lambda p: len(p.stem))
+            if ad.name.casefold() == f'{plain.stem}_with_ad{plain.suffix}'.casefold():
+                paths = [ad]
+        yield part, paths
+
+
+def conflict_message(part, paths):
+    return tr('Конфликт номера {0}: {1}. Убери лишнее видео или измени номер.').format(
+        part, ', '.join(p.name for p in paths))
+
+
+def file_revision(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 def episode_for(config: dict[str, Any], part: int) -> tuple[int, int]:
     for row in config.get("episode_ranges", []):
@@ -264,16 +289,20 @@ class R2Client:
         public_base_url: str,
         namespace: str = "default",
     ):
+        import boto3
+        from boto3.s3.transfer import TransferConfig
+        from botocore.config import Config
+
         self.bucket = bucket
         self.namespace = re.sub(r"[^A-Za-z0-9_-]", "_", namespace)[:64] or "default"
         self.public_base_url = public_base_url.rstrip("/")
-        self.s3 = boto3.client(
+        self.s3 = boto3.session.Session().client(
             "s3",
             endpoint_url=endpoint.rstrip("/"),
             aws_access_key_id=access_key_id,
             aws_secret_access_key=secret_access_key,
             region_name="auto",
-            config=__import__('botocore.config', fromlist=['Config']).Config(
+            config=Config(
                 connect_timeout=15, read_timeout=60, retries={'max_attempts': 3},
                 request_checksum_calculation='when_required', response_checksum_validation='when_required'),
         )
@@ -325,6 +354,7 @@ class R2Client:
         except requests.RequestException as exc:
             raise BotError(tr('Не удалось проверить публичный R2 URL: {0}').format(exc)) from exc
 
+        log(tr('✓ Загружено в R2: {0}').format(path.name))
         return url, key
 
     def delete(self, key: str) -> bool:
@@ -369,7 +399,13 @@ class Bot:
                  stop_event: Event | None = None):
         self.root = Path(root)
         self.profile_id = profile_id
-        credentials = dotenv_values(credentials_path or self.root / ".env", interpolate=False)
+        credentials_path = credentials_path or self.root / '.env'
+        self.reviews = ReviewQueue(credentials_path.parent)
+        self.review_profile_id = DEFAULT_PROFILE_ID if profile_id == 'default' else profile_id
+        try:
+            credentials = load_env(credentials_path)
+        except CredentialError as exc:
+            raise BotError(str(exc)) from None
         self.stop_event = stop_event
         self.check_music = (credentials.get('ACR_CHECK_WATCH') or '').strip() == '1'
         self.music_credentials = {
@@ -461,12 +497,64 @@ class Bot:
 
         if self.channel.get("isQueuePaused") and not allow_paused:
             raise BotError(tr('Очередь TikTok-канала в Buffer стоит на паузе'))
+        if getattr(self, 'check_watch_channel', None):
+            self.check_watch_channel(self.profile_id, self.channel['id'])
         log(f"Buffer OK: {self.org['name']} -> {self.channel.get('displayName') or self.channel.get('name')}")
 
     def all_posts(self):
         return self.buffer.posts(self.org["id"], self.channel["id"], ["scheduled", "sending", "sent", "error", "draft", "needs_approval"])
 
-    def reconcile(self, posts):
+    def _sync_file(self, item, status, part, *, manual_sync):
+        """Never claim a file from ready by its name alone."""
+        name = Path(item.get('filename') or '').name
+        source_name = Path(item.get('source_filename') or name).name
+        if not name or not source_name:
+            return
+        scheduled = self.scheduled / name
+        source = scheduled
+        if not scheduled.is_file():
+            if status == 'error' or item.get('ready_pending') is False:
+                return
+            source = self.ready / source_name
+            if not source.is_file():
+                return
+        if status == 'sent':
+            target = self.posted / source.name
+            if target.exists():
+                target = self.posted / f'{source.stem}_{uuid.uuid4().hex[:8]}{source.suffix}'
+        elif status == 'error':
+            target = self.ready / source_name
+        elif status in ('scheduled', 'sending', 'draft', 'needs_approval') and source != scheduled:
+            target = scheduled
+        else:
+            return
+        if target.exists():
+            log(tr('⚠ {0}: файл назначения уже существует. Перемещение отменено.').format(target.name))
+            return
+        try:
+            with stable_file(source, 0):
+                revision = file_revision(source)
+                # Explicit sync supports old scheduled archives without hashes.
+                # This exception must never apply to the input folder.
+                digest = item.get('sha256')
+                legacy = manual_sync and source == scheduled and not digest
+                if not legacy and (not digest or fingerprint(source) != digest):
+                    log(tr('⚠ {0}: содержимое не подтверждено историей. Файл оставлен на месте.').format(source.name))
+                    return
+            if file_revision(source) != revision or target.exists():
+                raise OSError(tr('Файл изменился во время проверки.'))
+            shutil.move(str(source), str(target))
+        except OSError as exc:
+            log(f'⚠ {source.name}: {exc}')
+            return
+        item['ready_pending'] = False
+        if status == 'sent':
+            log(tr('✓ Часть {0} опубликована -> posted/').format(part) + f' · {target.name}')
+        elif status == 'error':
+            log(tr('⚠ Часть {0}: Buffer error, файл возвращён в ready/').format(part))
+        return True
+
+    def reconcile(self, posts, *, manual_sync=False):
         for key, item in self.state.get('items', {}).items():
             if item.get('status') not in ('submitting', 'uncertain'):
                 continue
@@ -494,31 +582,16 @@ class Bot:
             if item.get("status") != status:
                 item["status"] = status
                 changed = True
-            filename = Path(item.get("filename", "")).name
-            file = self.scheduled / filename
-            source_name = Path(item.get('source_filename', filename)).name
-            if not file.is_file() and (self.ready / source_name).is_file():
-                file = self.ready / source_name
+            if self._sync_file(item, status, part, manual_sync=manual_sync):
+                changed = True
             if status == "sent":
-                if file.is_file():
-                    dest = self.posted / file.name
-                    if dest.exists():
-                        dest = self.posted / f"{file.stem}_{int(time.time())}{file.suffix}"
-                    shutil.move(str(file), str(dest))
-                    log(tr('✓ Часть {0} опубликована -> posted/').format(part))
+                if post.get('sentAt') and item.get('sent_at') != post['sentAt']:
+                    item['sent_at'] = post['sentAt']
+                    changed = True
                 if self.config.get("cleanup_r2_after_sent", True) and item.get("r2_key") and not item.get("r2_cleaned"):
                     if self.r2.delete(item["r2_key"]) is not False:
                         item["r2_cleaned"] = True
-                changed = True
-            elif status == "error":
-                if file.is_file() and not (self.ready / file.name).exists():
-                    shutil.move(str(file), str(self.ready / file.name))
-                log(tr('⚠ Часть {0}: Buffer error, файл возвращён в ready/').format(part))
-                changed = True
-            elif status in ('scheduled', 'sending', 'draft', 'needs_approval') and file.parent == self.ready and file.is_file():
-                dest = self.scheduled / filename
-                if not dest.exists():
-                    shutil.move(str(file), str(dest))
+                        changed = True
         if changed:
             save_json(self.state_path, self.state)
 
@@ -562,7 +635,12 @@ class Bot:
                 results["skipped"].append(part)
                 continue
             scheduled_file = self.scheduled / original_name
-            existing_ready = dict(list_videos(self.ready)).get(part)
+            ready_matches = [path for n, path in list_videos(self.ready) if n == part]
+            if len(ready_matches) > 1:
+                log('⚠ ' + conflict_message(part, ready_matches))
+                results["skipped"].append(part)
+                continue
+            existing_ready = next(iter(ready_matches), None)
             if not scheduled_file.is_file() and existing_ready is None:
                 log(tr('⚠ Часть {0}: файл не найден ни в scheduled, ни в ready').format(part))
                 results["skipped"].append(part)
@@ -688,9 +766,12 @@ class Bot:
                 if lower > end:
                     continue
 
+                if lower.second or lower.microsecond:
+                    lower = lower.replace(second=0, microsecond=0) + timedelta(minutes=1)
+                if lower > end:
+                    continue
                 span_minutes = int((end - lower).total_seconds() // 60)
-                due = lower + timedelta(minutes=random.randint(0, max(0, span_minutes)))
-                due = due.replace(second=0, microsecond=0)
+                due = lower + timedelta(minutes=random.randint(0, span_minutes))
                 used_slots.add(key)
                 return due.astimezone(timezone.utc)
 
@@ -701,68 +782,183 @@ class Bot:
         self.r2.check_access()
         posts = self.all_posts()
         n = sum(1 for p in posts if p.get("status") in {"scheduled", "sending"})
-        log(tr('Очередь Buffer: {0} пост(ов). Видео ready/: {1}.').format(n, len(list_videos(self.ready))))
+        rows = list_videos(self.ready, include_originals=True)
+        log(tr('Очередь Buffer: {0} пост(ов). Видео ready/: {1}.').format(n, len(rows)))
+        for part, paths in video_groups(rows):
+            if len(paths) > 1:
+                log('⚠ ' + conflict_message(part, paths))
         log(tr('Проверка завершена успешно.'))
 
     def plan(self):
-        self.resolve()
-        posts = self.all_posts()
-        occupied = self.occupied_parts(posts)
-        queued = sum(1 for p in posts if p.get("status") in {"scheduled", "sending"})
-        slots = max(0, int(self.config.get("max_queue_posts", 10)) - queued)
-        used_slots = self.used_window_slots(posts)
-        future_times = [
-            parse_dt(p.get("dueAt")) for p in posts
-            if p.get("status") in {"scheduled", "sending"} and p.get("dueAt")
-        ]
-        future_times = [x for x in future_times if x]
-        cursor = max([datetime.now(timezone.utc)] + future_times)
         log(tr('--- ПЛАН БЕЗ ЗАГРУЗКИ ---'))
-        for part, path in [(n,p) for n,p in list_videos(self.ready) if n not in occupied][:slots]:
-            due = self.next_due(cursor, used_slots)
-            log(f"{path.name} -> {due.astimezone(self.local_tz()):%d.%m.%Y %H:%M}")
-            log(caption_for(self.config, part, path.name))
-            cursor = due
+        preview = {}
+        self._fill(preview=preview)
+        save_json(self.root / 'queue_preview.json', preview)
         log("--------------------------")
 
-    def fill(self, *, stop_event: Event | None = None):
-        checked = None
-        if self.check_music:
-            stop_event = stop_event or self.stop_event or Event()
-            checked = preflight_music(self.ready, self.music_credentials, stop_event, log)
-            if stop_event.is_set():
-                raise MusicCheckCancelled()
+    def _refresh_queue(self, *, preview=False):
         self.resolve()
         binding = self.state.get('channel_id')
         if binding and binding != self.channel['id']:
             raise BotError(tr('История принадлежит другому Buffer-каналу. Создай отдельный профиль.'))
-        self.state['channel_id'] = self.channel['id']
         posts = self.all_posts()
-        self.reconcile(posts)
-        posts = self.all_posts()
+        if not preview:
+            self.state['channel_id'] = self.channel['id']
+            self.reconcile(posts)
+            posts = self.all_posts()
         occupied = self.occupied_parts(posts)
         queued = sum(1 for p in posts if p.get("status") in {"scheduled", "sending"})
         maxq = int(self.config.get("max_queue_posts", 10))
         queued += sum(1 for v in self.state['items'].values() if v.get('status') in ('submitting', 'uncertain'))
         slots = max(0, maxq - queued)
         log(tr('Buffer queue: {0}/{1}; свободно {2}.').format(queued, maxq, slots))
+        return posts, occupied, slots
+
+    def _planned_fields(self, video, part, digest, previous, cursor, used_slots, saved, settings):
+        entry = saved.get(video.name)
+        if entry:
+            try:
+                due = parse_dt(entry['due_at'])
+                slot = self._slot_key(due) if due else None
+            except (TypeError, KeyError, ValueError, AttributeError, OverflowError):
+                slot = None
+            earliest = datetime.now(timezone.utc) + timedelta(
+                minutes=int(self.config.get('minimum_schedule_lead_minutes', 15)))
+            if (slot and slot not in used_slots and due >= max(earliest, cursor)
+                    and entry.get('settings') == settings and entry.get('sha256') == digest
+                    and isinstance(entry.get('caption'), str)):
+                used_slots.add(slot)
+                return due, entry['caption']
+            log(tr('⚠ {0}: план устарел. Пересчитываю время и подпись.').format(video.name))
+        due = self.next_due(cursor, used_slots)
+        text = (previous['caption'] if previous.get('status') == 'uploaded'
+                else caption_for(self.config, part, video.name))
+        return due, text
+
+    def _previous_upload(self, part, digest):
+        duplicate = any(k != str(part) and v.get('sha256') == digest
+                        and v.get('status') not in ('returned', 'rejected')
+                        for k, v in self.state['items'].items())
+        if duplicate:
+            return None
+        previous = self.state['items'].get(str(part), {})
+        if previous.get('status') == 'uploaded' and previous.get('sha256') != digest:
+            raise BotError(tr('Загруженный файл изменился. Сохрани исходный файл и проверь историю.'))
+        return previous
+
+    def _send_video(self, part, video, digest, previous, due, caption, *, automatic=False):
+        if previous.get('status') == 'uploaded':
+            url, r2_key = previous['r2_url'], previous['r2_key']
+        else:
+            url, r2_key = self.r2.upload(video, part)
+        item = {'filename': video.name, 'source_filename': video.name, 'due_at': iso_utc(due),
+                'ready_pending': True,
+                'r2_key': r2_key, 'r2_url': url, 'status': 'uploaded',
+                'caption': caption, 'sha256': digest, 'channel_id': self.channel['id'],
+                'created_at': datetime.now(timezone.utc).isoformat()}
+        self.state['items'][str(part)] = item
+        save_json(self.state_path, self.state)
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise MusicCheckCancelled()
+        if automatic:
+            with self.reviews.automatic_submission() as allowed:
+                if not allowed:
+                    return None
+                return self._submit_uploaded_video(part, video, item, due, caption)
+        return self._submit_uploaded_video(part, video, item, due, caption)
+
+    def _submit_uploaded_video(self, part, video, item, due, caption):
+        # Acquiring the approval lock can take time after the upload finishes.
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise MusicCheckCancelled()
+        if due <= datetime.now(timezone.utc):
+            raise BotError(tr('Выбранное время публикации уже прошло. Укажи будущее время.'))
+        item['status'] = 'submitting'
+        save_json(self.state_path, self.state)
+        thumb = int(self.config.get('thumbnail_offset_ms', 1000))
+        try:
+            post = self.buffer.create_video_post(self.channel['id'], caption, item['r2_url'], due, thumb)
+            if not post.get('id') or not post.get('status'):
+                raise BotError(tr('Buffer вернул неполное подтверждение.'))
+        except PostRejected:
+            item['status'] = 'rejected'
+            save_json(self.state_path, self.state)
+            self.r2.delete(item['r2_key'])
+            raise
+        except Exception as exc:
+            item['status'] = 'uncertain'
+            save_json(self.state_path, self.state)
+            try:
+                self.reconcile(self.all_posts())
+            except Exception:
+                pass
+            raise BotError(tr('{0}: ответ Buffer не подтверждён; повтор заблокирован. Выполни сверку. {1}').format(video.name, redact(exc))) from exc
+        item.update(buffer_post_id=post['id'], status=post['status'], due_at=post.get('dueAt') or iso_utc(due))
+        save_json(self.state_path, self.state)
+        return item
+
+    def _move_after_submission(self, part, video, item, revision):
+        dest = self.scheduled / video.name
+        if dest.exists():
+            dest = self.scheduled / f"{video.stem}_{uuid.uuid4().hex[:8]}{video.suffix}"
+        item['filename'] = dest.name
+        save_json(self.state_path, self.state)
+        try:
+            if file_revision(video) != revision or dest.exists():
+                raise OSError(tr('Файл изменился во время проверки.'))
+            shutil.move(str(video), str(dest))
+        except OSError as exc:
+            log(tr('⚠ Пост в Buffer создан, но видео осталось в ready: {0}. Повторно не отправлять!').format(exc))
+            raise BotError(tr('Пост создан в Buffer, но файл не перемещён. История сохранена, проверь папки.')) from exc
+        item['ready_pending'] = False
+        save_json(self.state_path, self.state)
+        log(tr('✓ Часть {0} добавлена в Buffer').format(part) + f' · {dest.name}')
+
+    def fill(self, *, stop_event: Event | None = None, force_review: bool = False):
+        self._fill(stop_event=stop_event, force_review=force_review)
+
+    def _fill(self, *, stop_event=None, force_review=False, preview=None):
+        stop_event = stop_event or self.stop_event or Event()
+        review_mode = force_review or self.reviews.enabled()
+        pending = {item.part: item for item in self.reviews.list(self.review_profile_id)}
+        posts, occupied, slots = self._refresh_queue(preview=preview is not None)
         if slots == 0:
             return
-        candidates = [(n,p) for n,p in list_videos(self.ready)
-                      if n not in occupied or self.state['items'].get(str(n), {}).get('status') == 'uploaded']
-        if checked is not None:
-            for _, video in candidates:
-                if video not in checked:
-                    raise MusicPreflightBlocked(
-                        tr('Файл появился после проверки музыки: {0}. Запусти проверку снова.').format(video.name)
-                    )
+        rows = list_videos(self.ready)
+        candidates = []
+        remote_parts = {part_from_text(post.get('text', '')) for post in posts}
+        for n, paths in video_groups(rows):
+            if len(paths) > 1:
+                log('⚠ ' + conflict_message(n, paths))
+                if not candidates:
+                    return
+                break
+            resume = self.state['items'].get(str(n), {}).get('status') == 'uploaded'
+            if n not in occupied or (resume and n not in remote_parts):
+                candidates.append((n, paths[0]))
+        checked = None
+        pending_names = {item.filename.casefold() for item in pending.values()}
+        if self.check_music and not review_mode and candidates and preview is None:
+            to_check = [path for part, path in candidates
+                        if part not in pending and path.name.casefold() not in pending_names]
+            if len(to_check) == len(list_videos(self.ready, include_originals=True)):
+                checked = preflight_music(self.ready, self.music_credentials, stop_event, log)
+            else:
+                checked = preflight_music(self.ready, self.music_credentials, stop_event, log, videos=to_check)
+            if stop_event.is_set():
+                raise MusicCheckCancelled()
+            current = list_videos(self.ready)
+            if current != rows:
+                changed = next(p for _, p in set(current) ^ set(rows))
+                raise MusicPreflightBlocked(
+                    tr('Файл появился после проверки музыки: {0}. Запусти проверку снова.').format(changed.name))
         if not candidates:
             blocked = [(n, self.state.get("items", {}).get(str(n), {}).get("status"))
-                       for n, _ in list_videos(self.ready) if n in occupied]
+                       for n, _ in rows if n in occupied]
             if blocked:
                 sample = ", ".join(f"{n} ({status or 'Buffer'})" for n, status in blocked[:12])
                 log(tr('Нет новых частей: {0} файл(ов) в ready заблокированы историей или Buffer: {1}').format(len(blocked), sample))
-                log(tr('Если ты удалил посты в Buffer, выдели эти части на главной и нажми «↩ Вернуть в ready».'))
+                log(tr('Проверь историю публикаций. Для нового видео выбери свободный номер или другое имя.'))
             else:
                 log(tr('Новых видео для очереди нет. Поддерживаются MP4, MOV и WebM с любыми именами.'))
             return
@@ -774,81 +970,138 @@ class Bot:
         ]
         future_times = [x for x in future_times if x]
         cursor = max([datetime.now(timezone.utc)] + future_times)
-        thumb = int(self.config.get("thumbnail_offset_ms", 1000))
+        pending_fingerprints = {item.fingerprint: item.part for item in pending.values()}
+        settings = hashlib.sha256(json.dumps([self.config, self.channel['id']], sort_keys=True).encode()).hexdigest()
+        try:
+            saved = load_json(self.root / 'queue_preview.json', {}) if preview is None else {}
+        except BotError:
+            saved = None
+        if not isinstance(saved, dict):
+            raise BotError(tr('Не удалось прочитать план. Выполни предпросмотр заново.'))
+        planned_digests = set()
+        existing_parts = {part for part, _ in candidates}
+        waiting = sum(part in existing_parts for part in pending)
+        if pending:
+            used_slots.update(key for item in pending.values() if (key := self._slot_key(item.due_at)))
+        if checked is not None:
+            for part, video in candidates:
+                if part not in pending and video.name.casefold() not in pending_names and video not in checked:
+                    raise MusicPreflightBlocked(
+                        tr('Файл появился после проверки музыки: {0}. Запусти проверку снова.').format(video.name)
+                    )
         submitted = 0
         for part, video in candidates:
-            if submitted >= slots:
+            if stop_event.is_set():
+                raise MusicCheckCancelled()
+            collect_for_review = review_mode or self.reviews.enabled()
+            previous_review = pending.get(part)
+            if not collect_for_review and (previous_review or video.name.casefold() in pending_names):
+                continue
+            if collect_for_review and waiting >= slots and not previous_review:
+                continue
+            if not collect_for_review and submitted >= slots:
                 break
             try:
                 with stable_file(video, float(self.config.get('file_stable_seconds', 15))):
+                    revision = file_revision(video)
                     digest = fingerprint(video)
-                    if checked is not None and digest != checked[video]:
+                    if digest in planned_digests:
+                        continue
+                    if digest in pending_fingerprints and (
+                        not collect_for_review or pending_fingerprints[digest] != part
+                    ):
+                        continue
+                    if checked is not None and digest != checked.get(video):
                         raise MusicPreflightBlocked(
                             tr('Файл изменился после проверки музыки: {0}. Запусти проверку снова.').format(video.name)
                         )
-                    duplicate = any(k != str(part) and v.get('sha256') == digest
-                                    and v.get('status') not in ('returned', 'rejected')
-                                    for k, v in self.state['items'].items())
-                    if duplicate:
+                    previous = self._previous_upload(part, digest)
+                    if previous is None:
                         log(tr('↷ {0}: содержимое уже есть в истории этого аккаунта.').format(video.name))
                         continue
-                    previous = self.state['items'].get(str(part), {})
-                    if previous.get('status') == 'uploaded' and previous.get('sha256') != digest:
-                        raise BotError(tr('Загруженный файл изменился. Сохрани исходный файл и проверь историю.'))
-                    due = self.next_due(cursor, used_slots)
-                    text = previous.get('caption') if previous.get('status') == 'uploaded' else caption_for(self.config, part, video.name)
-                    if checked is not None and stop_event.is_set():
+                    if previous_review and (previous_review.filename, previous_review.fingerprint, previous_review.channel_id) == (
+                        video.name, digest, self.channel['id'],
+                    ):
+                        continue
+                    due, text = self._planned_fields(video, part, digest, previous, cursor, used_slots, saved, settings)
+                    if stop_event.is_set():
                         raise MusicCheckCancelled()
-                    if previous.get('status') == 'uploaded':
-                        url, r2_key = previous['r2_url'], previous['r2_key']
-                    else:
-                        url, r2_key = self.r2.upload(video, part)
-                    item = {'filename': video.name, 'source_filename': video.name, 'due_at': iso_utc(due),
-                            'r2_key': r2_key, 'r2_url': url, 'status': 'uploaded',
-                            'caption': text, 'sha256': digest,
-                            'channel_id': self.channel['id'],
-                            'created_at': datetime.now(timezone.utc).isoformat()}
-                    self.state['items'][str(part)] = item
-                    save_json(self.state_path, self.state)
-                    item['status'] = 'submitting'
-                    save_json(self.state_path, self.state)
-                    try:
-                        post = self.buffer.create_video_post(self.channel['id'], text, url, due, thumb)
-                        if not post.get('id') or not post.get('status'):
-                            raise BotError(tr('Buffer вернул неполное подтверждение.'))
-                    except PostRejected:
-                        item['status'] = 'rejected'
-                        save_json(self.state_path, self.state)
-                        self.r2.delete(r2_key)
-                        raise
-                    except Exception as exc:
-                        item['status'] = 'uncertain'
-                        save_json(self.state_path, self.state)
-                        try:
-                            self.reconcile(self.all_posts())
-                        except Exception:
-                            pass
-                        raise BotError(tr('{0}: ответ Buffer не подтверждён; повтор заблокирован. Выполни сверку. {1}').format(video.name, redact(exc))) from exc
-                    item.update(buffer_post_id=post['id'], status=post['status'], due_at=post.get('dueAt') or iso_utc(due))
-                    save_json(self.state_path, self.state)
+                    if preview is not None:
+                        preview[video.name] = dict(sha256=digest, settings=settings, due_at=iso_utc(due), caption=text)
+                        log(f"{video.name} -> {due.astimezone(self.local_tz()):%d.%m.%Y %H:%M}")
+                        log(text)
+                        planned_digests.add(digest)
+                        if collect_for_review:
+                            waiting += int(previous_review is None)
+                        else:
+                            submitted += 1
+                        cursor = due
+                        continue
+                    item = None
+                    if not collect_for_review and not self.reviews.enabled():
+                        item = self._send_video(part, video, digest, previous, due, text, automatic=True)
+                    if item is None:
+                        channel = self.channel.get('displayName') or self.channel.get('name') or self.channel['id']
+                        review = ReviewItem(uuid.uuid4().hex, self.review_profile_id, part, video.name, digest,
+                                            self.channel['id'], channel, self.local_tz().key, due, text)
+                        if self.reviews.stage(review):
+                            pending_fingerprints[digest] = part
+                            waiting += int(previous_review is None)
+                            log(tr('На одобрение: {0}').format(video.name))
+                        cursor = due
+                        continue
             except OSError as exc:
                 log(f'↷ {video.name}: {exc}')
                 continue
-            except Exception:
-                raise
-            dest = self.scheduled / video.name
-            if dest.exists():
-                dest = self.scheduled / f"{video.stem}_{uuid.uuid4().hex[:8]}{video.suffix}"
-            item['filename'] = dest.name
-            save_json(self.state_path, self.state)
-            try:
-                shutil.move(str(video), str(dest))
-            except OSError as exc:
-                log(tr('⚠ Пост в Buffer создан, но видео осталось в ready: {0}. Повторно не отправлять!').format(exc))
-                raise BotError(tr('Пост создан в Buffer, но файл не перемещён. История сохранена, проверь папки.')) from exc
-            log(tr('✓ Часть {0} добавлена в Buffer').format(part))
+            self._move_after_submission(part, video, item, revision)
             submitted += 1
             cursor = due
+
+    def approve_review(self, item_id: str, caption: str, due_at: datetime):
+        caption, due_at = validate_review_fields(caption, due_at)
+        if due_at <= datetime.now(timezone.utc):
+            raise ReviewError(tr('Выбранное время публикации уже прошло. Укажи будущее время.'))
+        review = self.reviews.get(self.review_profile_id, item_id)
+        video = review_video(self.ready, review.filename)
+        for part, paths in video_groups(list_videos(self.ready, include_originals=True)):
+            if part == review.part and paths != [video]:
+                raise ReviewError(conflict_message(part, paths))
+        posts, occupied, slots = self._refresh_queue()
+        if self.channel['id'] != review.channel_id:
+            raise ReviewError(tr('Канал профиля изменился. Проверь профиль и обнови очередь одобрения.'))
+        state_item = self.state['items'].get(str(review.part), {})
+        if (any(part_from_text(post.get('text', '')) == review.part for post in posts)
+                or review.part in occupied and state_item.get('status') != 'uploaded'):
+            raise ReviewError(tr('Эта часть уже есть в истории публикаций или в Buffer.'))
+        if slots == 0:
+            raise ReviewError(tr('В Buffer нет свободных мест. Повтори, когда появится место.'))
+        slot = self._slot_key(due_at)
+        if ((slot is not None and slot in self.used_window_slots(posts))
+                or any(parse_dt(p.get('dueAt')) == due_at for p in posts if p.get('status') in ('scheduled', 'sending'))):
+            raise ReviewError(tr('Это время уже занято в очереди Buffer. Выбери другое время.'))
+
+        stop_event = self.stop_event or Event()
+        checked = None
+        if self.check_music:
+            checked = preflight_music(self.ready, self.music_credentials, stop_event, log, videos=[video])
+        with stable_file(video, float(self.config.get('file_stable_seconds', 15))):
+            revision = file_revision(video)
+            digest = fingerprint(video)
+            if digest != review.fingerprint or video_id(video) != review.part:
+                raise ReviewError(tr('Файл изменился после предпросмотра. Проверь видео и обнови очередь одобрения.'))
+            if checked is not None and digest != checked.get(video):
+                raise MusicPreflightBlocked(tr('Файл изменился после проверки музыки: {0}. Запусти проверку снова.').format(video.name))
+            previous = self._previous_upload(review.part, digest)
+            if previous is None:
+                raise ReviewError(tr('Этот файл уже есть в истории публикаций профиля.'))
+            if stop_event.is_set():
+                raise MusicCheckCancelled()
+            self.reviews.save(review.profile_id, review.id, caption, due_at)
+            if due_at <= datetime.now(timezone.utc):
+                raise ReviewError(tr('Выбранное время публикации уже прошло. Укажи будущее время.'))
+            item = self._send_video(review.part, video, digest, previous, due_at, caption)
+        self.reviews.remove(review.profile_id, review.id)
+        self._move_after_submission(review.part, video, item, revision)
 
     def watch(self, stop_event: Event | None = None):
         mins = max(1, int(self.config.get("watch_interval_minutes", 60)))

@@ -29,9 +29,10 @@ RELEASE_DOCUMENTS = ('README.md', 'README.ru.md', 'README.uk.md', 'LICENSE', 'CO
 
 def files_for_source():
     selected = set()
-    for pattern in ('*.py', '*.md', '*.txt', '*.lock', '*.bat', '*.spec', '*.iss'):
+    for pattern in ('*.py', '*.md', '*.lock', '*.bat', '*.spec', '*.iss'):
         selected.update(ROOT.glob(pattern))
-    selected.update(ROOT / name for name in (*RELEASE_DOCUMENTS, '.gitignore', 'icon.ico'))
+    selected.update(ROOT / name for name in (*RELEASE_DOCUMENTS, '.gitignore', 'icon.ico', 'requirements.txt',
+                                             'launch_splash.png', 'tiktok-preview.example.json'))
     for folder in ('tests', 'build_hooks', 'build_tools', '.github', 'docs', 'locales', 'third_party'):
         selected.update(p for p in (ROOT / folder).rglob('*') if p.is_file()
                         and '__pycache__' not in p.parts and p.suffix != '.pyc')
@@ -88,6 +89,8 @@ def main(argv=None):
             raise FileNotFoundError(args.whisper_directory / filename)
     source_files = files_for_source()
     for path in source_files:
+        if not path.resolve().is_relative_to(ROOT.resolve()):
+            raise RuntimeError(f'Source file outside the project: {path.relative_to(ROOT)}')
         if inspect_bytes(path.relative_to(ROOT).as_posix(), path.read_bytes()):
             raise RuntimeError(f'Disallowed source file: {path.relative_to(ROOT)}')
     prefix = f'{PRODUCT_NAME}-{VERSION}'

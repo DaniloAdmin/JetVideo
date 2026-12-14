@@ -95,8 +95,7 @@ def test_explicit_rejection_is_distinct_from_uncertain(publishing):
     assert deleted and not posts
 
 def enable_music_gate(root):
-    with (root / '.env').open('a', encoding='utf-8') as stream:
-        stream.write('ACR_CHECK_WATCH="1"\nACRCLOUD_TOKEN="test-only"\n')
+    ui.save_env(root / '.env', {'ACR_CHECK_WATCH': '1', 'ACRCLOUD_TOKEN': 'test-only'})
 
 
 def test_watch_stops_before_publishing_when_music_matches(publishing, monkeypatch):

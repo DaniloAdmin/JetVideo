@@ -8,21 +8,31 @@ APP_NAME = 'JetVideo | AutoPost'
 PRODUCT_NAME = 'JetVideo'
 PROJECT_NAME = 'JetVideo — Automatic Video Publisher'
 EXE_NAME = 'JetVideo.exe'
-VERSION = '1.1.2'
-RELEASE_TAG = 'v1.1.2'
+INSTALL_MARKER = 'JetVideo.installed'
+SITE_URL = 'https://go.jetvideo.workers.dev/'
+ISSUES_URL = 'https://github.com/DaniloAdmin/JetVideo/issues'
+DISPLAY_VERSION = '1.2.0'
+VERSION = DISPLAY_VERSION
+RELEASE_TAG = f'v{VERSION}'
+
+
+def application_folder() -> Path:
+    if getattr(sys, 'frozen', False):
+        return Path(sys.executable).resolve().parent
+    source = Path(__file__).resolve().parent
+    return source.parent if (source.parent / 'JetVideo.portable').is_file() else source
 
 
 def portable_home() -> Path | None:
-    if getattr(sys, 'frozen', False):
-        folder = Path(sys.executable).resolve().parent
-        if (folder / 'JetVideo.portable').is_file():
-            return folder / 'JetVideo Data'
+    folder = application_folder()
+    if (folder / 'JetVideo.portable').is_file() or (folder / INSTALL_MARKER).is_file():
+        return folder / 'JetVideo Data'
     return None
 
 
 def resolve_video_tools(preferred: str = '') -> tuple[str, str] | None:
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent)).resolve()
-    application = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else root
+    application = application_folder()
     suffix = '.exe' if os.name == 'nt' else ''
     name = 'ffmpeg' + suffix
 
@@ -41,3 +51,16 @@ def resolve_video_tools(preferred: str = '') -> tuple[str, str] | None:
             return tools
     executable = shutil.which(name)
     return paired(Path(executable)) if executable else None
+
+
+def resolve_subtitle_nvenc_ffmpeg(default: str) -> str:
+    application = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
+    try:
+        reference = application / 'tools' / 'subtitle-nvenc.txt'
+        configured = reference.read_text(encoding='utf-8-sig').strip().strip('"')
+        candidate = application / Path(configured).expanduser()
+        if configured and candidate.is_file():
+            return str(candidate.resolve())
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return default

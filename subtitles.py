@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, replace
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
 import html
 from io import BytesIO
@@ -16,9 +18,12 @@ import wave
 
 from PIL import Image, ImageDraw, ImageFont
 
+from app_info import resolve_subtitle_nvenc_ffmpeg
 from caption_layout import keep_with_next, wrap_words
 from i18n import tr
 from media_files import commit_new_file
+from subtitle_export_recovery import export_in_sections
+from recovery_files import file_identity, write_checkpoint
 from video_ad_inserter_core import PAD_TO_EVEN
 
 
@@ -237,6 +242,8 @@ def _prepare_overlay(directory, cues, style, frame_size, duration, cancel, notif
     painter = CaptionPainter(style, frame_size)
     spans = []
     for index, cue in enumerate(cues):
+        if cancel.is_set():
+            return None
         end = min(cue.end, cues[index + 1].start if index + 1 < len(cues) else duration, duration)
         if end > cue.start and cue.text.strip():
             spans.append((cue, end, painter.layout(cue)))
@@ -245,10 +252,16 @@ def _prepare_overlay(directory, cues, style, frame_size, duration, cancel, notif
     bounds = [layout[0] for _, _, layout in spans]
     origin = min(box[0] for box in bounds) // 2 * 2, min(box[1] for box in bounds) // 2 * 2
     size = (max(box[2] for box in bounds) - origin[0], max(box[3] for box in bounds) - origin[1])
+    size = tuple(n + n % 2 for n in size)
     Image.new('RGBA', size).save(directory / 'blank.png')
 
     cursor = 0
-    with (directory / 'overlay.ffconcat').open('w', encoding='ascii', newline='\n') as manifest:
+    # Keep drawing on one thread. Compress distinct PNGs concurrently, with a
+    # bounded queue so long timelines never hold thousands of RGBA images.
+    pending = deque()
+    workers = min(3, max(1, (32 * 1024 * 1024) // (size[0] * size[1] * 4)))
+    with (directory / 'overlay.ffconcat').open('w', encoding='ascii', newline='\n') as manifest, \
+            ThreadPoolExecutor(max_workers=workers, thread_name_prefix='jetvideo-png') as pool:
         manifest.write('ffconcat version 1.0\n')
 
         def append(filename, length):
@@ -270,49 +283,205 @@ def _prepare_overlay(directory, cues, style, frame_size, duration, cancel, notif
                 overlay = Image.new('RGBA', size)
                 overlay.paste(caption, (layout[0][0] - origin[0], layout[0][1] - origin[1]))
                 name = f'f{index}-{number}.png'
-                overlay.save(directory / name, compress_level=1)
+                pending.append(pool.submit(overlay.save, directory / name, compress_level=1))
+                if len(pending) >= workers:
+                    pending.popleft().result()
                 append(name, stop - start)
             cursor = end
         append('blank.png', max(1, duration - cursor))
+        for future in pending:
+            future.result()
     return origin
 
 
-def export_subtitled(ffmpeg, source, target, info, frame_size, cues, style, keyframe_step, cancel, notify):
+_CPU_EXPORT = ('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18')
+_NVENC_EXPORT = ('-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'hq', '-profile:v', 'high',
+                 '-rc', 'vbr', '-cq', '18', '-b:v', '0', '-forced-idr', '1')
+RECOVERABLE_EXPORT_CHUNK_MS = 300_000
+
+
+def _nvenc_available(ffmpeg, frame_size):
+    width, height = (value + value % 2 for value in frame_size)
+    args = [ffmpeg, '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', f'color=s={width}x{height}:r=24',
+            '-frames:v', '1', '-an', *_NVENC_EXPORT, '-pix_fmt', 'yuv420p', '-f', 'null', '-']
+    try:
+        probe = subprocess.run(args, capture_output=True, timeout=6, creationflags=_WIN_FLAGS)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
+def _export_progress(notify, label, duration, start=0):
+    def progress(log_path):
+        with log_path.open('rb') as reader:
+            reader.seek(max(0, log_path.stat().st_size - 900))
+            times = re.findall(rb'out_time_us=(\d+)', reader.read(900))
+        if times:
+            elapsed_us = start * 1000 + int(times[-1])
+            notify(label.format(min(99, elapsed_us // max(1, duration * 10))))
+
+    return progress
+
+
+def _audio_options(info):
+    if getattr(info, 'can_copy_aac', False):
+        return ['-c:a', 'copy']
+    return ['-c:a', 'aac', '-af', 'asetpts=PTS-STARTPTS']
+
+
+def _subtitle_command(ffmpeg, source, position, origin, encoder, tail, cuda):
+    args = [ffmpeg, '-v', 'error', '-nostdin']
+    if cuda:
+        args += ['-init_hw_device', 'cuda=jv:0', '-filter_hw_device', 'jv',
+                 '-hwaccel', 'cuda', '-hwaccel_device', 'jv', '-hwaccel_output_format', 'cuda']
+    if position is not None:
+        args += ['-ss', f'{position:.6f}']
+    args += ['-i', str(source)]
+    # NVDEC usually produces NV12. Planar YUV420 pairs with the YUVA420P
+    # subtitle layer so overlay_cuda uses the original alpha channel.
+    base = 'scale_cuda=format=yuv420p' if cuda else PAD_TO_EVEN
+    if origin is not None:
+        x, y = origin
+        reset = 'setpts=PTS-STARTPTS,' if position is None else ''
+        video = f'[0:v:0]{reset}{base}[video];'
+        layer = ('[1:v:0]format=yuva420p,hwupload[sub];[video][sub]overlay_cuda'
+                 if cuda else '[video][1:v:0]overlay')
+        filters = video + layer + f'={x}:{y}:eof_action=pass:repeatlast=0[v]'
+        args += ['-f', 'concat', '-safe', '0', '-i', 'overlay.ffconcat', '-filter_complex_threads', '1',
+                 '-filter_complex', filters, '-map', '[v]']
+    else:
+        args += ['-map', '0:v:0', '-vf', base]
+    args += ['-map', '0:a:0?'] if position is None else ['-an']
+    args.extend(encoder)
+    if not cuda:
+        args += ['-pix_fmt', 'yuv420p']
+    return [*args, *tail]
+
+
+def _render_subtitles(ffmpeg, source, stage, position, origin, encoder, tail, cancel, notify,
+                      label, duration, start, cuda):
+    output = stage / 'video.mp4'
+    while not cancel.is_set():
+        output.unlink(missing_ok=True)
+        current = tr('Экспорт NVIDIA · NVDEC + CUDA + NVENC: {0}%') if cuda else label
+        notify(current.format(start * 100 // max(1, duration)))
+        args = _subtitle_command(ffmpeg, source, position, origin, encoder, tail, cuda)
+        try:
+            if not _wait_process(args, stage, cancel, _export_progress(notify, current, duration, start)):
+                break
+        except RuntimeError:
+            if cancel.is_set():
+                break
+            if not cuda:
+                raise
+            # A driver or filter may reject this codec. Reuse the already
+            # painted captions and retry only this section with the same NVENC settings.
+            cuda = False
+            notify(tr('CUDA недоступна для этого видео. Продолжаю через NVENC.'))
+            continue
+        if not output.is_file() or output.stat().st_size == 0:
+            raise RuntimeError(tr('FFmpeg не создал видео с субтитрами.'))
+        return output, cuda
+    return None, cuda
+
+
+def export_subtitled(ffmpeg, source, target, info, frame_size, cues, style, keyframe_step, cancel, notify,
+                     *, use_nvenc=False, recover=False):
     source, target = Path(source).resolve(), Path(target).resolve()
     if target.exists():
         raise ValueError(tr('Выбери новое имя для видео с субтитрами.'))
     duration = round(info.duration * 1000)
+    encoder_options = _CPU_EXPORT
+    progress_label = tr('Экспорт субтитров: {0}%')
+    if use_nvenc and not cancel.is_set():
+        candidate = resolve_subtitle_nvenc_ffmpeg(ffmpeg)
+        if _nvenc_available(candidate, frame_size):
+            ffmpeg = candidate
+            encoder_options = _NVENC_EXPORT
+            progress_label = tr('Экспорт субтитров через NVIDIA: {0}%')
+        else:
+            progress_label = tr('Экспорт субтитров на процессоре: {0}%')
+            notify(tr('NVIDIA недоступна. Экспорт на процессоре.'))
+    if cancel.is_set():
+        return None
+    cuda = encoder_options == _NVENC_EXPORT and getattr(info, 'cuda_decode_candidate', False)
+    if recover and duration > RECOVERABLE_EXPORT_CHUNK_MS:
+        return _recover_subtitle_export(ffmpeg, source, target, info, frame_size, cues, style, keyframe_step,
+                                        cancel, notify, encoder_options, progress_label, duration, cuda)
     with tempfile.TemporaryDirectory(prefix='.jetvideo-subtitles-', dir=target.parent) as folder:
         directory = Path(folder)
         origin = _prepare_overlay(directory, cues, style, frame_size, duration, cancel, notify)
         if origin is None:
             return None
-        x, y = origin
-        filters = (f'[0:v:0]setpts=PTS-STARTPTS,{PAD_TO_EVEN}[video];'
-                   f'[video][1:v:0]overlay={x}:{y}:eof_action=pass:repeatlast=0[v]')
-        args = [ffmpeg, '-v', 'error', '-nostdin', '-i', str(source), '-f', 'concat', '-safe', '0',
-                '-i', 'overlay.ffconcat', '-filter_complex_threads', '1', '-filter_complex', filters,
-                '-map', '[v]', '-map', '0:a:0?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
-                '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-af', 'asetpts=PTS-STARTPTS']
+        args = _audio_options(info)
         if keyframe_step:
             args += ['-force_key_frames', f'expr:gte(t,n_forced*{keyframe_step:g})']
         args += ['-t', f'{info.duration:.6f}', '-progress', 'pipe:1', '-nostats', '-movflags', '+faststart', 'video.mp4']
 
-        def progress(log_path):
-            with log_path.open('rb') as reader:
-                reader.seek(max(0, log_path.stat().st_size - 900))
-                times = re.findall(rb'out_time_us=(\d+)', reader.read(900))
-            if times:
-                notify(tr('Экспорт субтитров: {0}%').format(min(99, int(times[-1]) // (duration * 10))))
-
-        notify(tr('Экспорт субтитров: {0}%').format(0))
-        if not _wait_process(args, directory, cancel, progress):
+        staged, _ = _render_subtitles(ffmpeg, source, directory, None, origin, encoder_options, args,
+                                      cancel, notify, progress_label, duration, 0, cuda)
+        if not staged or cancel.is_set():
             return None
-        staged = directory / 'video.mp4'
-        if not staged.is_file() or staged.stat().st_size == 0:
-            raise RuntimeError(tr('FFmpeg не создал видео с субтитрами.'))
         commit_new_file(staged, target)
     return target
+
+
+def _section_cues(cues, start, end):
+    section = []
+    for index, cue in enumerate(cues):
+        left = max(cue.start, start)
+        next_cue = cues[index + 1].start if index + 1 < len(cues) else end
+        right = min(cue.end, end, next_cue)
+        if right > left and cue.text.strip():
+            section.append(replace(cue, start=left - start, end=right - start,
+                                   word_starts=tuple(time - start for time in word_starts(cue))))
+    return section
+
+
+def _recover_subtitle_export(ffmpeg, source, target, info, frame_size, cues, style, step, cancel, notify,
+                             encoder_options, progress_label, duration, cuda):
+    if not _section_cues(cues, 0, duration):
+        raise ValueError(tr('На хронометраже видео нет ни одной фразы.'))
+    video_length = min(duration, round(info.video_duration * 1000)) if info.video_duration else duration
+    settings = (str(ffmpeg), frame_size, [asdict(cue) for cue in cues], asdict(style), step, encoder_options,
+                info.video_offset, duration)
+
+    def render(stage, start, end):
+        nonlocal cuda
+        section = _section_cues(cues, start, end)
+        position = start / 1000 + info.video_offset
+        origin = None
+        if section:
+            origin = _prepare_overlay(stage, section, style, frame_size, end - start, cancel, notify)
+            if origin is None:
+                return None
+        args = ['-bf', '0',
+                 '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-video_track_timescale', '1000000']
+        if step:
+            offset = (start / 1000) % step
+            if abs(offset - step) < 0.00001:
+                offset = 0
+            expr = f'expr:if(eq(n_forced,0),1,gte(t,n_forced*{step:g}-{offset:.9f}))'
+            args += ['-force_key_frames', expr]
+        args += ['-t', f'{(end - start) / 1000:.3f}', '-progress', 'pipe:1', '-nostats', 'video.mp4']
+
+        output, cuda = _render_subtitles(ffmpeg, source, stage, position, origin, encoder_options, args,
+                                          cancel, notify, progress_label, duration, start, cuda)
+        return output
+
+    def join(workspace, stage, parts):
+        lines = ['ffconcat version 1.0']
+        for part, length in parts:
+            lines += [f'file {part.name}', 'inpoint 0', f'duration {length / 1000:.3f}']
+        (workspace / 'join.ffconcat').write_text('\n'.join(lines) + '\n', encoding='ascii')
+        output = stage / 'joined.mp4'
+        output.unlink(missing_ok=True)
+        args = [ffmpeg, '-v', 'error', '-nostdin', '-f', 'concat', '-safe', '1', '-i', '../join.ffconcat',
+                '-i', str(source), '-map', '0:v:0', '-map', '1:a:0?', '-c:v', 'copy', *_audio_options(info),
+                '-t', f'{info.duration:.6f}', '-movflags', '+faststart', output.name]
+        return output if _wait_process(args, stage, cancel) else None
+
+    return export_in_sections(source, target, video_length, RECOVERABLE_EXPORT_CHUNK_MS, settings, render, join, cancel, notify)
 
 
 def _whisper_cues(document):
@@ -321,6 +490,11 @@ def _whisper_cues(document):
         text = segment['text'].strip()
         start, end = segment['offsets']['from'], segment['offsets']['to']
         if not text or end <= start:
+            continue
+        aligned = _token_timed_words(segment, text.split(), aligned=True)
+        if aligned and all(start <= begin < end for _, begin, _ in aligned):
+            cues.append(Cue(aligned[0][1], min(end, aligned[-1][2]), text,
+                            tuple(begin for _, begin, _ in aligned)))
             continue
         fragments, positions, times = [], [], []
         length = 0
@@ -442,7 +616,7 @@ def _speech_spans(log_path):
     return spans
 
 
-def _token_timed_words(segment, expected_words):
+def _token_timed_words(segment, expected_words, *, aligned=False):
     positions, tokens = [], []
     length = 0
     for token in segment.get('tokens', ()):
@@ -458,6 +632,25 @@ def _token_timed_words(segment, expected_words):
     for word in re.finditer(r'\S+', joined):
         first = bisect_right(positions, word.start()) - 1
         last = bisect_left(positions, word.end())
+        if aligned:
+            # DTW aligns tokens to acoustic frames. Ignore opening punctuation
+            # when finding the first spoken sound of a word.
+            lexical = [index for index in range(first, last)
+                       if any(char.isalnum() for char in tokens[index]['text'])]
+            times = [round(tokens[index].get('t_dtw', -1) * 10) for index in lexical]
+            if not times or times[0] < 0 or any(b < a for a, b in zip(times, times[1:])):
+                return []
+            next_index = lexical[-1] + 1
+            following = round(tokens[next_index].get('t_dtw', -1) * 10) if next_index < len(tokens) else -1
+            max_gap = 1000 if next_index < last else 350
+            # The next token can belong to speech after a pause. Estimate the
+            # final sound from the last aligned token when that gap is large.
+            tail = max(120, min(450, len(tokens[lexical[-1]]['text'].strip()) * 45))
+            end = following if times[-1] < following <= times[-1] + max_gap else times[-1] + tail
+            if result and times[0] <= result[-1][1]:
+                return []
+            result.append((word.group(), times[0], end))
+            continue
         timed_tokens = [token for token in tokens[first:last] if 'offsets' in token]
         lexical = [token for token in timed_tokens if any(char.isalnum() for char in token['text'])]
         timed = [token['offsets'] for token in lexical or timed_tokens]
@@ -467,13 +660,13 @@ def _token_timed_words(segment, expected_words):
     return result
 
 
-def _word_in_speech_span(word, begin, end, spans, compressed_starts):
-    midpoint = (begin + end) // 2
-    index = max(0, bisect_right(compressed_starts, midpoint) - 1)
+def _word_in_speech_span(word, begin, end, spans, compressed_starts, *, anchor=None):
+    point = (begin + end) // 2 if anchor is None else anchor
+    index = max(0, bisect_right(compressed_starts, point) - 1)
     span = spans[index]
     if index + 1 < len(spans):
         following = spans[index + 1]
-        if midpoint - span.compressed_end > following.compressed_start - midpoint:
+        if point - span.compressed_end > following.compressed_start - point:
             span = following
     width = span.end - span.start
     compressed_width = span.compressed_end - span.compressed_start
@@ -511,7 +704,15 @@ def _vad_cues(document, log_path):
         clean = _speech_cues([Cue(start, end, segment['text'].strip())])
         if not clean:
             continue
-        words = _token_timed_words(segment, clean[0].text.split())
+        expected = clean[0].text.split()
+        words = _token_timed_words(segment, expected, aligned=True)
+        if words and words[-1][1] <= spans[-1].compressed_end:
+            # Use the first aligned sound to select a VAD span. A word ending
+            # at the next span's boundary still belongs to its starting span.
+            cues.extend(_word_in_speech_span(word, begin, end, spans, starts, anchor=begin)
+                        for word, begin, end in words)
+            continue
+        words = _token_timed_words(segment, expected)
         if words:
             cues.extend(_word_in_speech_span(word, begin, end, spans, starts) for word, begin, end in words)
         else:
@@ -519,25 +720,46 @@ def _vad_cues(document, log_path):
     return cues
 
 
-def _recognize_audio(directory, whisper, model, language, cancel, vad_model, progress):
+def cuda_whisper(whisper):
+    """Optional b5907 runtime, isolated from the CPU executable and its DLLs."""
+    folder = Path(whisper).parent.parent / 'whisper-cuda'
+    required = ('whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cuda.dll',
+                'cublas64_12.dll', 'cublasLt64_12.dll', 'cudart64_12.dll', 'ggml-cpu-x64.dll')
+    for path in (folder / 'Release', folder):
+        if all((path / name).is_file() for name in required):
+            return path / required[0]
+    return None
+
+
+def _recognize_audio(directory, whisper, model, language, cancel, vad_model, progress, *, cuda=False):
     result = directory / 'captions.json'
     result.unlink(missing_ok=True)
     model_name = Path(model).name
     args = [str(whisper), '-m', str(model), '-f', 'speech.wav', '-l', language,
-            '-of', 'captions', '-ojf', '-ml', '54', '-sow', '-ng', '-pp']
-    if vad_model is None:
-        preset = {SMALL_MODEL_NAME: 'small', LARGE_MODEL_NAME: 'large.v3'}.get(model_name, 'base')
-        args += ['-dtw', preset]
-    else:
+            '-of', 'captions', '-ojf', '-ml', '54', '-sow', '-pp']
+    if not cuda:
+        args.append('-ng')
+    preset = {SMALL_MODEL_NAME: 'small', LARGE_MODEL_NAME: 'large.v3'}.get(model_name, 'base')
+    # whisper.cpp disables DTW when Flash Attention is enabled.
+    args += ['-nfa', '-dtw', preset]
+    if vad_model is not None:
         args += ['--vad', '--vad-model', str(vad_model), '--suppress-nst']
         if model_name == LARGE_MODEL_NAME:
             args += ['--vad-threshold', '0.42', '--vad-min-speech-duration-ms', '125',
                      '--vad-min-silence-duration-ms', '180', '--vad-speech-pad-ms', '160']
         else:
             args += ['--vad-threshold', '0.55', '--vad-min-speech-duration-ms', '180', '--vad-speech-pad-ms', '100']
-    if not _wait_process(args, directory, cancel, progress):
+    if not _wait_process(args, directory, cancel, progress) or cancel.is_set():
         return None
+    if cuda:
+        # The CUDA CLI can silently use the CPU. Check the Whisper model allocation,
+        # not Silero's separate backend (which may report "no GPU found").
+        with (directory / 'process.log').open('rb') as log:
+            if not re.search(rb'whisper_model_load:\s+CUDA\d+ total size\s*=', log.read(65536)):
+                raise RuntimeError(tr('Whisper не смог загрузить модель на видеокарту.'))
     document = json.loads(result.read_text(encoding='utf-8-sig'))
+    if not isinstance(document, dict) or not isinstance(document.get('transcription'), list):
+        raise RuntimeError(tr('Ошибка обработки.'))
     cues = _whisper_cues(document) if vad_model is None else _vad_cues(document, directory / 'process.log')
     detected = document.get('result', {}).get('language') if language == 'auto' else language
     return cues, detected
@@ -632,16 +854,69 @@ def _transcription_progress(notify, index, count, core_start, core_length, total
     return progress
 
 
-def transcribe(ffmpeg, source, whisper, model, language, cancel, notify, *, vad_model=None, duration=None, on_language=None):
+def _transcription_job(ffmpeg, source, whisper, model, vad, language, total, device='cpu'):
+    return {
+        'version': 2,
+        **({'device': device} if device != 'cpu' else {}),
+        'source': file_identity(source),
+        'ffmpeg': file_identity(ffmpeg),
+        'whisper': file_identity(whisper),
+        'model': file_identity(model),
+        'vad': file_identity(vad) if vad is not None else None,
+        'language': language,
+        'duration': total,
+        'chunk': _TRANSCRIPTION_CHUNK_MS,
+        'overlap': _TRANSCRIPTION_OVERLAP_MS,
+    }
+
+
+def _read_transcription_checkpoint(path, job, count):
+    empty = 0, [], None, 0
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+        if state['job'] != job:
+            return empty
+        completed, words, detected, length = (state[name] for name in ('completed', 'words', 'detected', 'length'))
+        if (type(completed) is not int or not 0 < completed <= count or not isinstance(words, list)
+                or detected not in (None, 'ru', 'uk') or type(length) is not int or length < 0):
+            return empty
+        words = [tuple(word) for word in words]
+        if any(not isinstance(word, str) or type(begin) is not int or type(end) is not int
+               for word, begin, end in words):
+            return empty
+        return completed, words, detected, length
+    except (OSError, ValueError, TypeError, KeyError):
+        return empty
+
+
+def transcribe(ffmpeg, source, whisper, model, language, cancel, notify, *, vad_model=None, duration=None,
+               on_language=None, checkpoint=None, device='cpu', on_device=None):
+    if device not in ('auto', 'cpu', 'cuda'):
+        raise ValueError(device)
     if language not in ('auto', 'ru', 'uk'):
         raise ValueError(language)
+    if cancel.is_set():
+        return None
     source = Path(source).resolve()
     total = None if duration is None else max(1, round(duration * 1000))
     starts = range(0, total or 1, _TRANSCRIPTION_CHUNK_MS)
-    words = []
+    completed, words, detected_language, length = 0, [], None, 0
+    if checkpoint is not None:
+        checkpoint = Path(checkpoint)
+        job = _transcription_job(ffmpeg, source, whisper, model, vad_model, language, total, device)
+        completed, words, detected_language, length = _read_transcription_checkpoint(checkpoint, job, len(starts))
+        if completed:
+            percent = min(total, completed * _TRANSCRIPTION_CHUNK_MS) * 100 // total if total else 100
+            notify(tr('Распознавание продолжено с {0}% ({1}/{2})').format(percent, completed, len(starts)))
+            if detected_language is not None and on_language is not None:
+                on_language(detected_language)
+
+    gpu = cuda_whisper(whisper) if device != 'cpu' else None
+    if device == 'cuda' and gpu is None and completed < len(starts):
+        raise ValueError(tr('Компонент Whisper CUDA не найден. Выбери автоматический режим или процессор.'))
     with tempfile.TemporaryDirectory(prefix='jetvideo-whisper-') as folder:
         directory = Path(folder)
-        for index, core_start in enumerate(starts, start=1):
+        for index, core_start in enumerate(starts[completed:], start=completed + 1):
             if cancel.is_set():
                 return None
             core_end = min(total, core_start + _TRANSCRIPTION_CHUNK_MS) if total else None
@@ -652,17 +927,47 @@ def transcribe(ffmpeg, source, whisper, model, language, cancel, notify, *, vad_
             if length is None:
                 return None
             if length:
-                notify(tr('Распознавание речи ({0}/{1})…').format(index, len(starts)))
-                progress = _transcription_progress(notify, index, len(starts), core_start, (core_end or 0) - core_start, total)
-                result = _recognize_audio(directory, whisper, model, language, cancel, vad_model, progress)
+                while True:
+                    if cancel.is_set():
+                        return None
+                    label = 'NVIDIA CUDA' if gpu else 'CPU'
+                    def status(message, name=label):
+                        notify(f'{name} · {message}')
+                    status(tr('Распознавание речи ({0}/{1})…').format(index, len(starts)))
+                    progress = _transcription_progress(status, index, len(starts), core_start,
+                                                       (core_end or 0) - core_start, total)
+                    if not gpu:
+                        result = _recognize_audio(directory, whisper, model, language, cancel, vad_model, progress)
+                        break
+                    try:
+                        result = _recognize_audio(directory, gpu, model, language, cancel, vad_model, progress, cuda=True)
+                        break
+                    except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+                        if cancel.is_set():
+                            return None
+                        if device == 'cuda':
+                            raise RuntimeError(tr('Ошибка Whisper CUDA. Выбери автоматический режим или процессор.')
+                                               + '\n' + str(exc)) from exc
+                        # Retry only this window, using the same WAV, model and VAD.
+                        gpu = None
+                        notify(tr('CUDA недоступна. Продолжаю распознавание на процессоре.'))
                 if result is None or cancel.is_set():
                     return None
+                if on_device:
+                    on_device(label)
                 cues, detected = result
                 chunk = list(_chunk_words(cues, start, length))
-                if chunk and on_language is not None and detected in ('ru', 'uk'):
-                    on_language(detected)
-                    on_language = None
+                if chunk and detected_language is None and detected in ('ru', 'uk'):
+                    detected_language = detected
+                    if on_language is not None:
+                        on_language(detected_language)
                 _stitch_transcription(words, chunk, core_start)
+            if checkpoint is not None:
+                if _transcription_job(ffmpeg, source, whisper, model, vad_model, language, total, device) != job:
+                    raise ValueError(tr('Видео или файлы распознавания изменились. Открой видео заново.'))
+                if words or index < len(starts):
+                    write_checkpoint(checkpoint, {'job': job, 'completed': index, 'words': words,
+                                                 'detected': detected_language, 'length': length})
             percent = core_end * 100 // total if total else 100
             notify(tr('Распознавание речи: {0}% ({1}/{2})').format(percent, index, len(starts)))
     if cancel.is_set():

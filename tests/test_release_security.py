@@ -8,12 +8,39 @@ from release_security import DOC_IMAGE_SHA256, inspect_bytes, scan
 from package_release import digest, files_for_source
 import package_release
 
+
+def test_version_and_three_download_options_match_release():
+    from app_info import VERSION, RELEASE_TAG
+    root = package_release.ROOT
+    assert f'#define AppVersion "{VERSION}"' in (root / 'installer.iss').read_text(encoding='utf-8-sig')
+    for filename in ('README.md', 'README.ru.md', 'README.uk.md', 'docs/RELEASE_NOTES.md'):
+        doc = (root / filename).read_text(encoding='utf-8')
+        for asset in ('JetVideo-Setup.exe', f'JetVideo-{VERSION}-Windows-x64.zip',
+                      *(f'JetVideo-{VERSION}-Windows-x64-Full.7z.{volume}' for volume in ('001', '002'))):
+            assert f'/releases/download/{RELEASE_TAG}/{asset})' in doc
+
+
+@pytest.mark.parametrize('name', ['.env.local', 'docs/JetVideo Data/x.txt', 'docs/clip.srt',
+                                  'subtitle-nvenc.txt', 'tests/draft.json', 'docs/x.m4v'])
+def test_source_scan_rejects_local_files(name):
+    assert inspect_bytes(name, b'private')
+
+
 def test_archive_allowlist_excludes_user_data_and_build_outputs():
     files = files_for_source()
     assert files
-    assert not any(p.name in ('state.json','config.json','profiles.json','.env') for p in files)
+    assert not any(p.name in ('state.json','config.json','profiles.json','.env','tiktok-preview.json') for p in files)
     assert not any(p.suffix.lower() in ('.mp4','.webm','.exe','.dll') for p in files)
     assert not any(set(p.parts) & {'.venv','verification','build','dist','recovery'} for p in files)
+
+
+def test_tiktok_auth_settings_are_private_but_empty_example_is_release_safe():
+    example = package_release.ROOT / 'tiktok-preview.example.json'
+    assert example in files_for_source()
+    data = example.read_bytes()
+    assert not json.loads(data)['backend_access_key']
+    assert not inspect_bytes(example.name, data)
+    assert inspect_bytes('data/TikTok-Preview.json', data)
 
 
 def test_reviewed_documentation_screenshots_pass_media_scan():

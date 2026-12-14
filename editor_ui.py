@@ -1,46 +1,41 @@
 from __future__ import annotations
 
 from collections import Counter
+import math
 import json
 import os
 import queue
 import re
-import shutil
 import subprocess
 import threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from app_info import APP_NAME, PRODUCT_NAME, portable_home, resolve_video_tools
+from card_list import CardList
 from guide_ui import bind_tooltip
 from i18n import file_types, localized_combobox, tr
+from publisher_colors import (ACCENT, ACCENT_HOVER as ACCENT_LIGHT, ACCENT_TINT, BG, BORDER,
+                              CYAN, FG, FONT, GREEN, MONO, MUTED, ON_ACCENT, PANEL, PANEL2, RED)
 from ui_icons import icon
+from ui_widgets import RoundedFrame, TimelinePreview, rounded_button, style_ttk, switch_button
+from windows_file_drop import accept_file_drops
 
 from video_ad_inserter_core import (
     VideoAdInserter as OriginalInserter, VIDEO_TYPES, BANNER_TYPES,
-    parse_time, prepare_insertions,
+    parse_time, prepare_insertions, probe_media,
 )
 
 PREFERENCES_DIRECTORY = 'JetVideo Modern Editor'
-BG = '#090E1A'
-PANEL = '#151E30'
-PANEL2 = '#1B2840'
-BORDER = '#2B3850'
-FG = '#F4F6FF'
-MUTED = '#98A8C1'
-ACCENT = '#8B80FA'
-ACCENT_LIGHT = '#a39bff'
-CYAN = '#4BD8D0'
-GREEN = '#54D9A7'
-RED = '#FB8393'
-FONT = 'Segoe UI'
-MONO = 'Consolas'
-ON_ACCENT = '#101226'
 
 
 def preference_path() -> Path:
     if portable := portable_home():
         return portable / 'editor-preferences.json'
+    return standard_editor_preferences()
+
+
+def standard_editor_preferences() -> Path:
     if os.name == 'nt':
         home = os.environ.get('APPDATA') or os.environ.get('LOCALAPPDATA')
         base = Path(home) if home else Path.home()
@@ -73,7 +68,10 @@ CUT_BANNER_MODES = {
 class ModernVideoAdInserter(OriginalInserter):
     def __init__(self, root: tk.Tk):
         self.pref_file = preference_path()
+        self.split_recovery_file = self.pref_file.with_name('split-recovery.json')
         self.loaded_prefs = load_preferences(self.pref_file)
+        device = self.loaded_prefs.get('whisper_device')
+        self.whisper_device = tk.StringVar(root, device if device in ('auto', 'cpu', 'cuda') else 'auto')
         self._initializing = True
         self.insertions: list[dict] = []
         self.cut_duration = tk.StringVar(master=root, value='00:02:00')
@@ -86,6 +84,12 @@ class ModernVideoAdInserter(OriginalInserter):
         self.settings_window = None
         self.subtitle_editor = None
         self.tool_checks = queue.Queue()
+        self.timeline_results = queue.Queue()
+        self.episode_reviews = queue.Queue()
+        self.episode_review_dialog = None
+        self.timeline_source = None
+        self.timeline_duration = None
+        self.timeline_probing = False
         super().__init__(root)
         root.configure(bg=BG)
         self._restore_prefs()
@@ -94,7 +98,7 @@ class ModernVideoAdInserter(OriginalInserter):
                     self.fit_mode, self.key_color, self.key_similarity,
                     self.key_blend, self.crf, self.include_banner_audio, self.ffmpeg_path,
                     self.cut_duration, self.cut_name, self.cut_start, self.cut_tail,
-                    self.cut_fast, self.cut_banners, self.export_mode):
+                    self.cut_fast, self.cut_banners, self.export_mode, self.whisper_device):
             var.trace_add('write', self._on_change)
         self._update_mode()
 
@@ -187,42 +191,7 @@ class ModernVideoAdInserter(OriginalInserter):
         self._show_dialog(self.settings_window)
 
     def _setup_style(self):
-        style = ttk.Style(self.root)
-        try:
-            style.theme_use('clam')
-        except tk.TclError:
-            pass
-        style.configure('Ad.Horizontal.TProgressbar', troughcolor=PANEL2,
-                        background=ACCENT, bordercolor=PANEL2, lightcolor=ACCENT,
-                        darkcolor=ACCENT, thickness=5)
-        style.configure('Ad.TCombobox', padding=7, font=(FONT, 10), foreground=FG,
-                        fieldbackground=PANEL2, background=PANEL2,
-                        arrowcolor=FG, bordercolor=BORDER)
-        style.map('Ad.TCombobox', fieldbackground=[('readonly', PANEL2)],
-                  foreground=[('readonly', FG)], background=[('readonly', PANEL2)])
-        for name in ('Ad.TSpinbox', 'Ad.TEntry'):
-            style.configure(name, fieldbackground=PANEL2, background=PANEL2, foreground=FG,
-                            insertcolor=FG, bordercolor=BORDER, arrowcolor=MUTED, padding=4)
-        style.configure('Ad.TNotebook', background=PANEL, borderwidth=0, tabmargins=0)
-        style.configure('Ad.TNotebook.Tab', background=PANEL2, foreground=MUTED, borderwidth=0,
-                        padding=(10, 7), font=(FONT, 10, 'bold'))
-        style.map('Ad.TNotebook.Tab', background=[('selected', BORDER), ('active', BORDER)],
-                  foreground=[('selected', FG), ('active', FG)])
-        style.layout('Ad.Vertical.TScrollbar', [
-            ('Vertical.Scrollbar.trough', {'sticky': 'ns', 'children': [
-                ('Vertical.Scrollbar.thumb', {'expand': True, 'sticky': 'ns'}),
-            ]}),
-        ])
-        style.configure('Ad.Vertical.TScrollbar', troughcolor=BG, background=BORDER,
-                        bordercolor=BG, lightcolor=BORDER, darkcolor=BORDER, gripcount=0, width=8)
-        self.root.option_add('*TCombobox*Listbox.background', PANEL2)
-        self.root.option_add('*TCombobox*Listbox.foreground', FG)
-        self.root.option_add('*TCombobox*Listbox.selectBackground', ACCENT)
-        style.configure('Ad.Treeview', background=PANEL2, fieldbackground=PANEL2, foreground=FG,
-                        rowheight=30, font=(FONT, 10), borderwidth=0)
-        style.configure('Ad.Treeview.Heading', background=PANEL, foreground=MUTED,
-                        font=(FONT, 10, 'bold'), relief='flat')
-        style.map('Ad.Treeview', background=[('selected', ACCENT)], foreground=[('selected', ON_ACCENT)])
+        style_ttk(self.root)
 
     def _label(self, parent, text, size=11, color=FG, bold=False, **kw):
         bg = kw.pop('bg', PANEL)
@@ -230,19 +199,7 @@ class ModernVideoAdInserter(OriginalInserter):
                         font=(FONT, size, 'bold' if bold else 'normal'), **kw)
 
     def _btn(self, parent, text, command, kind='normal', *, glyph=None, compact=False):
-        bg = ACCENT if kind == 'primary' else PANEL2
-        fg = ON_ACCENT if kind == 'primary' else FG
-        button = tk.Button(parent, text=text, command=command,
-                           bg=bg, fg=fg, activebackground=ACCENT_LIGHT if kind == 'primary' else BORDER,
-                           activeforeground=fg, disabledforeground='#37445F' if kind == 'primary' else MUTED,
-                           bd=0, relief='flat', highlightthickness=1, highlightbackground=bg,
-                           highlightcolor=ACCENT_LIGHT, cursor='hand2',
-                           font=(FONT, 10, 'bold' if kind == 'primary' else 'normal'),
-                           padx=8 if compact else 12, pady=4 if compact else 7)
-        if glyph:
-            button.icon = icon(button, glyph, fg, 16)
-            button.configure(image=button.icon, compound='left')
-        return button
+        return rounded_button(parent, text, command, kind, glyph=glyph, compact=compact)
 
     def _menu_button(self, parent, hint, entries, *, glyph='more'):
         button = tk.Menubutton(parent, bg=PANEL2, fg=FG, activebackground=BORDER, activeforeground=FG,
@@ -266,7 +223,7 @@ class ModernVideoAdInserter(OriginalInserter):
                         **kw)
 
     def _card(self, parent, title=None, subtitle=None, *, glyph=None):
-        frame = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
+        frame = RoundedFrame(parent, bg=PANEL, border=BORDER, radius=13)
         if title:
             hdr = tk.Frame(frame, bg=PANEL)
             hdr.pack(fill='x', padx=18, pady=(11, 6 if subtitle else 8))
@@ -333,7 +290,7 @@ class ModernVideoAdInserter(OriginalInserter):
         host = canvas.winfo_toplevel()
 
         def scroll_wheel(event):
-            if isinstance(event.widget, (tk.Listbox, tk.Text, ttk.Treeview, ttk.Combobox)):
+            if isinstance(event.widget, (tk.Listbox, tk.Text, CardList, ttk.Treeview, ttk.Combobox)):
                 return
             widget = event.widget
             while widget is not None:
@@ -352,6 +309,8 @@ class ModernVideoAdInserter(OriginalInserter):
         buttons.pack(fill='x', padx=17, pady=(0, 8))
         self._btn(buttons, tr('+ Добавить видео').lstrip('+ '), self.choose_videos,
                   glyph='plus').pack(side='left')
+        self._btn(buttons, tr('Папка сезона'), self.choose_season_folder, glyph='folder',
+                  compact=True).pack(side='left', padx=(5, 0))
         self._menu_button(buttons, tr('Действия со списком'), (
             (tr('Из публикаций'), self.select_from_ready),
             (tr('Убрать выбранные'), self.remove_selected),
@@ -365,13 +324,26 @@ class ModernVideoAdInserter(OriginalInserter):
                                      highlightthickness=1, highlightbackground=PANEL2,
                                      highlightcolor=ACCENT_LIGHT, font=(FONT, 10))
         self.video_list.pack(side='left', fill='both', expand=True, padx=(6, 3), pady=4)
+        self.video_list.bind('<Delete>', self.remove_selected)
         scrollbar = ttk.Scrollbar(wrapper, command=self.video_list.yview, style='Ad.Vertical.TScrollbar')
         scrollbar.pack(side='right', fill='y')
         self.video_list.configure(yscrollcommand=lambda first, last: self._scroll_range(scrollbar, first, last))
         self.empty_videos = self._label(wrapper, tr('Видео не выбраны'), 10, MUTED, bg=PANEL2)
         self.empty_videos.place(relx=.5, rely=.5, anchor='center')
+        if accept_file_drops(self.video_list, self._drop_episode_sources):
+            accept_file_drops(self.empty_videos, self._drop_episode_sources)
+            self.empty_videos.configure(text=tr('Перетащи видео или папку сезона'))
         self.video_count = self._label(uploads, tr('Выбрано видео: {0}').format(0), 9, MUTED)
-        self.video_count.pack(anchor='w', padx=17, pady=(7, 12))
+        self.video_count.pack(anchor='w', padx=17, pady=(7, 6))
+        episode_actions = tk.Frame(uploads, bg=PANEL)
+        episode_actions.pack(anchor='w', padx=17, pady=(0, 12))
+        self.trim_episode_btn = self._btn(episode_actions, tr('Убрать опенинг и эндинг'), self.remove_episode_themes,
+                                          glyph='scissors', compact=True)
+        self.trim_episode_btn.pack(side='left')
+        bind_tooltip(self.trim_episode_btn, tr('Использует главы файла или ищет таймкоды по названию и номеру серии. Видео остаётся на компьютере.'))
+        self.episode_review_btn = self._btn(episode_actions, tr('Проверить отрезки'),
+                                            lambda: self.remove_episode_themes(force_review=True), compact=True)
+        self.episode_review_btn.pack(side='left', padx=(5, 0))
         return uploads
 
     def _build_export_mode(self, page):
@@ -407,20 +379,18 @@ class ModernVideoAdInserter(OriginalInserter):
         self.cut_name_preview = self._label(self.cut_fields, '', 9, MUTED, wraplength=380, justify='left')
         self.cut_name_preview.pack(anchor='w', pady=(3, 3))
         self.cut_fields.bind('<Configure>', lambda event: self.cut_name_preview.configure(wraplength=max(1, event.width)))
-        tk.Checkbutton(self.cut_fields, text=tr('Сохранять последний короткий фрагмент'), variable=self.cut_tail,
-                       bg=PANEL, fg=FG, selectcolor=PANEL2, activebackground=PANEL,
-                       activeforeground=FG, font=(FONT, 9)).pack(anchor='w')
-        self.cut_fast_toggle = tk.Checkbutton(
-            self.cut_fields, text=tr('Быстро, по ключевым кадрам (длина приблизительная)'), variable=self.cut_fast,
-            bg=PANEL, fg=FG, selectcolor=PANEL2, activebackground=PANEL, activeforeground=FG, font=(FONT, 9),
-        )
-        for var in (self.cut_name, self.cut_start):
+        self.cut_timeline = TimelinePreview(self.cut_fields)
+        self.cut_timeline.pack(fill='x', pady=(1, 6))
+        self.cut_fast_toggle = switch_button(self.cut_fields, tr('Быстро, по ключевым кадрам (длина приблизительная)'), self.cut_fast)
+        self.cut_tail_toggle = switch_button(self.cut_fields, tr('Сохранять последний короткий фрагмент'), self.cut_tail)
+        for var in (self.cut_name, self.cut_start, self.cut_duration, self.cut_fast, self.cut_tail,
+                    self.cut_banners, self.ffmpeg_path):
             var.trace_add('write', lambda *_: self._update_cut_preview())
         self._update_cut_preview()
         return card
 
     def _build_export_footer(self, shell, body):
-        footer = tk.Frame(shell, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        footer = RoundedFrame(shell, bg=PANEL, border=BORDER, radius=12)
         footer.pack(side='bottom', fill='x', before=body, padx=22, pady=(8, 12))
         output = tk.Frame(footer, bg=PANEL)
         output.pack(fill='x', padx=15, pady=(9, 6))
@@ -443,6 +413,7 @@ class ModernVideoAdInserter(OriginalInserter):
         self.footer_status = tk.Label(footer, textvariable=self.status, bg=PANEL, fg=MUTED,
                                       font=(FONT, 9), anchor='w', wraplength=800, justify='left')
         self.footer_status.pack(fill='x', padx=15, pady=(0, 7))
+        self.resume_split_btn = self._btn(footer, tr('Продолжить нарезку'), self.resume_split)
 
     @staticmethod
     def _display_time(value):
@@ -465,8 +436,46 @@ class ModernVideoAdInserter(OriginalInserter):
             source = self.video_files[0] if self.video_files else tr('Видео.mp4')
             names = [output_name(self.cut_name.get(), number+i, source) for i in range(3)]
             self.cut_name_preview.configure(text=tr('Например: ') + '  ·  '.join(names), fg=MUTED)
+            self._update_cut_timeline(source, number, output_name)
         except (ValueError, OverflowError) as exc:
             self.cut_name_preview.configure(text=str(exc), fg=RED)
+            self.cut_timeline.update_timeline([])
+
+    def _update_cut_timeline(self, source, number, output_name):
+        seconds = parse_time(self.cut_duration.get())
+        if not math.isfinite(seconds) or seconds < .1:
+            self.cut_timeline.update_timeline([])
+            return
+        tools = resolve_video_tools(self.ffmpeg_path.get()) if self.video_files else None
+        key = (source, tools[1]) if tools else None
+        if key != self.timeline_source and not self.timeline_probing:
+            self.timeline_source, self.timeline_duration = key, None
+            if key:
+                self.timeline_probing = True
+                results = self.timeline_results
+
+                def read():
+                    try:
+                        duration = probe_media(key[1], key[0]).duration
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                        duration = None
+                    results.put((key, duration))
+
+                threading.Thread(target=read, daemon=True, name='jetvideo-timeline').start()
+        available = self.timeline_duration if key and key == self.timeline_source else None
+        actual = available is not None and math.isfinite(available) and available > 0
+        duration = available if actual else seconds * 2.65
+        fast = self.cut_fast.get() and self.cut_banners.get() == 'Без баннеров'
+        count = max(0, math.ceil((duration - 1e-7) / seconds) if fast or self.cut_tail.get()
+                    else math.floor((duration + 1e-7) / seconds))
+        positions = range(count) if count <= 3 else (0, 1, count - 1)
+        parts = []
+        for offset in positions:
+            span = min(seconds, duration - offset * seconds)
+            name = Path(output_name(self.cut_name.get(), number + offset, source)).stem
+            parts.append((name, self._display_time(f'{span:.3f}'), span + .001 < seconds))
+        title = tr('Предпросмотр нарезки') if actual else tr('Пример нарезки')
+        self.cut_timeline.update_timeline(parts, header=title, fast=fast)
 
     def refresh_video_list(self):
         self.video_list.delete(0, 'end')
@@ -492,16 +501,21 @@ class ModernVideoAdInserter(OriginalInserter):
         cutting = mode == 'cut'
         for button in self.mode_buttons:
             selected = button.cget('value') == mode
-            button.configure(highlightbackground=ACCENT if selected else BORDER, fg=FG if selected else MUTED)
+            button.configure(bg=ACCENT_TINT if selected else PANEL2, selectcolor=ACCENT_TINT,
+                             highlightbackground=ACCENT if selected else BORDER, fg=FG if selected else MUTED)
         self.cut_fields.pack_forget()
         self.cut_banner_controls.pack_forget()
         if cutting:
             self.cut_fields.pack(fill='x', padx=18, pady=(0, 6))
             self.cut_banner_controls.pack(fill='x', padx=18, pady=(0, 10))
-        if cutting and self.cut_banners.get() == 'Без баннеров':
+        fast_available = cutting and self.cut_banners.get() == 'Без баннеров'
+        self.cut_tail_toggle.pack_forget()
+        if fast_available:
             self.cut_fast_toggle.pack(anchor='w')
         else:
             self.cut_fast_toggle.pack_forget()
+        if cutting and not (fast_available and self.cut_fast.get()):
+            self.cut_tail_toggle.pack(anchor='w')
         if not cutting or self.cut_banners.get() != 'Без баннеров':
             self.banner_card.pack(fill='x', pady=(0, 9))
         else:
@@ -519,7 +533,7 @@ class ModernVideoAdInserter(OriginalInserter):
     def start_processing(self):
         if self.busy:
             return
-        from video_splitter import run_split, validate_options
+        from video_splitter import validate_options
         cutting = self.export_mode.get() == 'cut'
         mode = CUT_BANNER_MODES[self.cut_banners.get()] if cutting else None
         fast_split = mode == 'none' and self.cut_fast.get()
@@ -574,16 +588,111 @@ class ModernVideoAdInserter(OriginalInserter):
             messagebox.showwarning(tr('Монтаж и нарезка'), str(exc), parent=self.root)
             return
 
+        if cutting and self.split_recovery_file.is_file():
+            if not messagebox.askyesno(APP_NAME, tr('Есть незавершённая нарезка. Начать новую? Уже сохранённые части останутся в папке.'),
+                                       parent=self.root):
+                return
+        self._start_video_job(options, cutting, tr('Нарезка по {0:g} с. {1}.').format(seconds, tr(self.cut_banners.get())) if cutting
+                              else tr('Обработка целых видео. Баннеров на видео: {0}.').format(len(entries)))
+
+    def remove_episode_themes(self, *, force_review=False):
+        if self.busy:
+            return
+        from episode_trim import run_episode_trim
+
+        try:
+            if not self.video_files:
+                raise ValueError(tr('Добавь хотя бы одно исходное видео.'))
+            output = self.output_dir.get().strip()
+            if not output:
+                raise ValueError(tr('Выбери папку результата.'))
+            tools = resolve_video_tools(self.ffmpeg_path.get())
+            if tools is None:
+                raise ValueError(tr('FFmpeg и FFprobe не найдены. Укажи путь к паре из одной сборки в настройках.'))
+            crf = int(self.crf.get())
+            if not 15 <= crf <= 28:
+                raise ValueError(tr('Качество H.264 (CRF) должно быть от 15 до 28.'))
+        except (ValueError, OSError) as exc:
+            self.status.set(str(exc))
+            messagebox.showwarning(tr('Монтаж и нарезка'), str(exc), parent=self.root)
+            return
+
+        videos = list(self.video_files)
+        self.busy = True
+        self.cancel_event = threading.Event()
+        self.rendered_files = []
+        self.progress.configure(value=0, maximum=len(videos) * 100)
+        self.status.set(tr('Ищу заставки {0}/{1}…').format(1, len(videos)))
+        self._update_badges()
+        self.processing_thread = threading.Thread(target=run_episode_trim,
+                                                  args=(self, videos, Path(output), *tools, crf,
+                                                        self._request_episode_review),
+                                                  kwargs={'force_review': force_review,
+                                                          'cache_path': self.pref_file.with_name('season-fingerprints.sqlite3')},
+                                                  daemon=True, name='jetvideo-episode-trim')
+        self.processing_thread.start()
+
+    def _request_episode_review(self, episodes, ffmpeg):
+        reply = queue.Queue(maxsize=1)
+        cancel = self.cancel_event
+        self.episode_reviews.put((episodes, ffmpeg, reply, cancel))
+        while not cancel.is_set():
+            try:
+                return reply.get(timeout=.1)
+            except queue.Empty:
+                continue
+        return None
+
+    def _show_episode_review(self):
+        if self.episode_review_dialog is not None or self.episode_reviews.empty():
+            return
+        episodes, ffmpeg, reply, cancel = self.episode_reviews.get_nowait()
+        if cancel.is_set():
+            return
+        from episode_review_ui import EpisodeReviewDialog
+
+        def complete(intervals):
+            self.episode_review_dialog = None
+            reply.put_nowait(intervals)
+
+        try:
+            self.status.set(tr('Ожидаю проверки отрезков серии…'))
+            self.episode_review_dialog = EpisodeReviewDialog(self.root, episodes, ffmpeg, complete)
+        except (tk.TclError, OSError) as error:
+            self.log_message(str(error))
+            complete(None)
+
+    def resume_split(self):
+        from split_recovery import SplitCheckpointError, SplitRecovery
+
+        if self.busy:
+            return
+        try:
+            recovery = SplitRecovery.load(self.split_recovery_file)
+            tools = resolve_video_tools(recovery.options.get('ffmpeg', '')) or resolve_video_tools(self.ffmpeg_path.get())
+            if tools is None:
+                raise ValueError(tr('FFmpeg и FFprobe не найдены. Укажи путь к паре из одной сборки в настройках.'))
+        except (SplitCheckpointError, ValueError) as exc:
+            self.status.set(str(exc))
+            messagebox.showwarning(tr('Монтаж и нарезка'), str(exc), parent=self.root)
+            return
+        self.output_dir.set(recovery.options['output'])
+        self._start_video_job(dict(ffmpeg=tools[0], ffprobe=tools[1]), True,
+                              tr('Продолжаю незавершённую нарезку.'), resume=True)
+
+    def _start_video_job(self, options, cutting, log, *, resume=False):
+        from video_splitter import run_split
+
         self.busy = True
         self.cancel_event = threading.Event()
         self.rendered_files = []
         self.progress.configure(value=0, maximum=100 if cutting else len(self.video_files) * 100)
         self.status.set(tr('Подготовка нарезки…') if cutting else tr('Подготовка баннеров…'))
-        self.log_message(tr('Нарезка по {0:g} с. {1}.').format(seconds, tr(self.cut_banners.get())) if cutting
-                         else tr('Обработка целых видео. Баннеров на видео: {0}.').format(len(entries)))
+        self.log_message(log)
         self._update_badges()
-        target, args = (run_split, (self, options)) if cutting else (self.worker, (options,))
-        self.processing_thread = threading.Thread(target=target, args=args, daemon=True, name='jojo-video')
+        target, args = (run_split, (self, options, self.split_recovery_file)) if cutting else (self.worker, (options,))
+        self.processing_thread = threading.Thread(target=target, args=args, kwargs={'resume': resume} if cutting else {},
+                                                  daemon=True, name='jojo-video')
         self.processing_thread.start()
 
     def _build_inserts(self, page):
@@ -607,25 +716,19 @@ class ModernVideoAdInserter(OriginalInserter):
             (tr('Сохранить шаблон'), self.export_template),
             (tr('Загрузить шаблон'), self.import_template),
         )).pack(side='right')
-        table_wrap = tk.Frame(self.banner_details, bg=PANEL2)
+        table_wrap = tk.Frame(self.banner_details, bg=PANEL)
         table_wrap.pack(fill='x', padx=18, pady=(0, 12))
-        self.insertion_tree = ttk.Treeview(table_wrap, columns=('time', 'file', 'mode'),
-                                           show='headings', selectmode='browse', height=3,
-                                           style='Ad.Treeview')
-        for key, title, width, stretch in (
-            ('time', tr('От начала видео'), 145, False),
-            ('file', tr('Баннер'), 280, True),
-            ('mode', tr('Режим и фон'), 245, True),
-        ):
-            self.insertion_tree.heading(key, text=title)
-            self.insertion_tree.column(key, width=width, minwidth=60, stretch=stretch)
+        self.insertion_tree = CardList(table_wrap, columns=('time', 'file', 'mode'), title='file', height=2)
+        self.insertion_tree.heading('time', text=tr('От начала видео'))
         self.insertion_tree.pack(side='left', fill='x', expand=True)
         bar = ttk.Scrollbar(table_wrap, orient='vertical', command=self.insertion_tree.yview,
                             style='Ad.Vertical.TScrollbar')
         bar.pack(side='right', fill='y')
         self.insertion_tree.configure(yscrollcommand=bar.set)
-        self.insertion_tree.bind('<Double-1>', lambda _event: self.edit_insertion())
-        for var in (self.export_mode, self.cut_banners):
+        self.insertion_tree.bind('<Double-1>', lambda event: (
+            self.edit_insertion() if self.insertion_tree.identify_region(event.x, event.y) == 'cell' else None))
+        self.insertion_tree.bind('<Return>', lambda _event: self.edit_insertion())
+        for var in (self.export_mode, self.cut_banners, self.cut_fast):
             var.trace_add('write', self._update_mode)
 
     def _refresh_insertions(self):
@@ -645,7 +748,7 @@ class ModernVideoAdInserter(OriginalInserter):
     def _selected_insertion_index(self):
         ids = self.insertion_tree.selection()
         if not ids:
-            messagebox.showinfo(APP_NAME, tr('Выбери вставку в таблице.'))
+            messagebox.showinfo(APP_NAME, tr('Выбери баннер из списка.'))
             return None
         return int(ids[0])
 
@@ -841,10 +944,7 @@ class ModernVideoAdInserter(OriginalInserter):
         fit_combo.pack(fill='x', padx=19, pady=(2, 9))
         self._form_row(settings, tr('Качество H.264 (CRF)'), self.crf,
                        tr('18 — высокое качество; 20–23 — меньший размер'), width=9)
-        check = tk.Checkbutton(settings, text=tr('Воспроизводить звук баннера при стоп-кадре'),
-                               variable=self.include_banner_audio, bg=PANEL, fg=FG,
-                               selectcolor=PANEL2, activebackground=PANEL, activeforeground=FG,
-                               font=(FONT, 10), relief='flat', anchor='w')
+        check = switch_button(settings, tr('Воспроизводить звук баннера при стоп-кадре'), self.include_banner_audio, size=10)
         check.pack(anchor='w', padx=16, pady=(6, 17))
         chroma = self._card(content, tr('Хромакей'), tr('Настройки удаления синего фона MP4 (для других режимов не используются).'))
         chroma.pack(fill='x', pady=(0, 15))
@@ -876,15 +976,19 @@ class ModernVideoAdInserter(OriginalInserter):
     def _update_badges(self):
         ready = not self.busy and bool(getattr(self, 'rendered_files', []))
         state = 'disabled' if self.busy else 'normal'
-        if getattr(self, '_button_state', None) == (state, ready):
+        recovery_available = not self.busy and self.split_recovery_file.is_file()
+        if getattr(self, '_button_state', None) == (state, ready, recovery_available):
             return
-        self._button_state = (state, ready)
+        self._button_state = (state, ready, recovery_available)
         self.start_btn.configure(state=state)
         self.subtitle_btn.configure(state=state)
+        self.trim_episode_btn.configure(state=state)
+        self.episode_review_btn.configure(state=state)
         for button in self.mode_buttons:
             button.configure(state=state)
         self.cut_banner_menu.configure(state='disabled' if self.busy else 'readonly')
         self.cut_fast_toggle.configure(state=state)
+        self.cut_tail_toggle.configure(state=state)
         if self.busy:
             self.cancel_btn.pack(side='left', after=self.start_btn, padx=8)
             self.progress.pack(fill='x', padx=15, pady=(0, 3), before=self.footer_status)
@@ -892,6 +996,10 @@ class ModernVideoAdInserter(OriginalInserter):
             self.cancel_btn.pack_forget()
             self.progress.pack_forget()
         self.send_btn.configure(state='normal' if ready else 'disabled')
+        if recovery_available:
+            self.resume_split_btn.pack(anchor='w', padx=15, pady=(0, 8), before=self.footer_status)
+        else:
+            self.resume_split_btn.pack_forget()
 
     def _update_tools(self, *_args):
         if hasattr(self, 'ff_status'):
@@ -950,6 +1058,7 @@ class ModernVideoAdInserter(OriginalInserter):
                  'key_color', 'key_similarity', 'key_blend', 'crf',
                  'include_banner_audio', 'ffmpeg_path')}
         opts['video_files'] = self.video_files[:500]
+        opts['whisper_device'] = self.whisper_device.get()
         opts['insertions'] = [dict(item) for item in self.insertions]
         opts.update(cut_duration=self.cut_duration.get(), cut_name=self.cut_name.get(),
                     cut_start=self.cut_start.get(), cut_tail=self.cut_tail.get(), cut_banners=self.cut_banners.get(),
@@ -992,6 +1101,8 @@ class ModernVideoAdInserter(OriginalInserter):
                 return False
             self.cancel_processing()
             return False
+        if self.subtitle_editor is not None:
+            self.subtitle_editor.save_draft()
         try:
             save_preferences(self.pref_file, self._get_prefs())
         except OSError as exc:
@@ -1004,18 +1115,48 @@ class ModernVideoAdInserter(OriginalInserter):
             return
         paths = filedialog.askopenfilenames(parent=self.root, title=tr('Выбери исходные видео'), filetypes=file_types(VIDEO_TYPES))
         if paths:
-            self.video_files = list(dict.fromkeys([*self.video_files, *paths]))
-            self.refresh_video_list()
-            if not self.output_dir.get():
-                self.output_dir.set(str(Path(self.video_files[0]).parent / f'{PRODUCT_NAME} Output'))
-            self._on_change()
+            self._add_sources(paths)
 
-    def remove_selected(self):
+    def choose_season_folder(self):
         if self.busy:
             return
-        super().remove_selected()
-        self._update_badges()
+        folder = filedialog.askdirectory(parent=self.root, mustexist=True, title=tr('Выбери папку сезона'))
+        if folder:
+            self._drop_episode_sources((folder,))
+
+    def _drop_episode_sources(self, paths):
+        from season_workflow import VIDEO_SUFFIXES, season_files
+
+        if self.busy:
+            return
+        videos = []
+        for item in map(Path, paths):
+            try:
+                if item.is_dir():
+                    videos.extend(season_files(item))
+                elif item.is_file() and item.suffix.casefold() in VIDEO_SUFFIXES:
+                    videos.append(str(item))
+            except OSError as error:
+                self.log_message(str(error))
+        if videos:
+            self._add_sources(videos)
+        else:
+            self.status.set(tr('В выбранной папке не найдено поддерживаемых видео.'))
+
+    def _add_sources(self, paths):
+        self.video_files = list(dict.fromkeys([*self.video_files, *paths]))
+        self.refresh_video_list()
+        if not self.output_dir.get():
+            self.output_dir.set(str(Path(self.video_files[0]).parent / f'{PRODUCT_NAME} Output'))
         self._on_change()
+
+    def remove_selected(self, event=None):
+        if not self.busy and self.video_list.curselection():
+            super().remove_selected()
+            self._update_badges()
+            self._on_change()
+        if event is not None:
+            return 'break'
 
     def clear_videos(self):
         if self.busy:
@@ -1061,7 +1202,12 @@ class ModernVideoAdInserter(OriginalInserter):
 
     def _process_events(self):
         super()._process_events()
+        self._show_episode_review()
         self._update_badges()
+        if not self.timeline_results.empty():
+            self.timeline_source, self.timeline_duration = self.timeline_results.get_nowait()
+            self.timeline_probing = False
+            self._update_cut_preview()
         while not self.tool_checks.empty():
             tools, result, ok = self.tool_checks.get_nowait()
             if tools == resolve_video_tools(self.ffmpeg_path.get()):

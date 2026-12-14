@@ -4,7 +4,8 @@ from tkinter import ttk
 from zoneinfo import available_timezones
 
 from i18n import tr
-from publisher_colors import ACCENT, BG, FG, FONT, MUTED, PANEL
+from publisher_colors import ACCENT_TINT, BG, FG, FONT, MUTED, PANEL, PINE_BORDER
+from ui_widgets import RoundedFrame
 
 
 @cache
@@ -18,7 +19,7 @@ class TimezoneMenu(tk.Toplevel):
         self.withdraw()
         self.overrideredirect(True)
         self.transient(anchor.winfo_toplevel())
-        self.configure(bg=PANEL, padx=10, pady=9, highlightthickness=1, highlightbackground=ACCENT)
+        self.configure(bg=PANEL, padx=10, pady=9, highlightthickness=1, highlightbackground=PINE_BORDER)
         self.anchor = anchor
         self.value = value
         self.query = tk.StringVar(self)
@@ -27,10 +28,10 @@ class TimezoneMenu(tk.Toplevel):
                  font=(FONT, 10)).pack(anchor='w')
         self.search = ttk.Entry(self, textvariable=self.query, font=(FONT, 11))
         self.search.pack(fill='x', pady=(4, 8))
-        body = tk.Frame(self, bg=BG)
+        body = RoundedFrame(self, bg=BG, border=PINE_BORDER, radius=9, padx=4, pady=4)
         body.pack(fill='both', expand=True)
         self.choices = tk.Listbox(body, width=37, height=10, bg=BG, fg=FG, relief='flat',
-                                  font=(FONT, 11), selectbackground=ACCENT, selectforeground=BG,
+                                  font=(FONT, 11), selectbackground=ACCENT_TINT, selectforeground=FG,
                                   highlightthickness=0, exportselection=False, activestyle='none')
         scroll = ttk.Scrollbar(body, orient='vertical', command=self.choices.yview)
         scroll.pack(side='right', fill='y')
