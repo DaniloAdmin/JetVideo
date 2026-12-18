@@ -6,6 +6,17 @@
 
 **[Завантажити Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/JetVideo-Setup.exe)** · [Портативний ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/JetVideo-Next-2.0.0-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/SHA256SUMS.txt)
 
+## Системні вимоги
+
+| PC | Нарізка й Whisper Base | Монтаж 1080p60 | Автомонтаж і Large v3 |
+|---|---|---|---|
+| Процесор | Ryzen 5 2600 / i5-8400 | Ryzen 5 5600 / i5-12400F | Ryzen 7 7700 / i5-14600KF |
+| Оперативна пам’ять | 8 ГБ | 16 ГБ | 32 ГБ |
+| Відеокарта | Вбудована | RTX 4060 / 3060 12 GB | RTX 4070 12 GB |
+| Вільно на SSD | 20 ГБ | 50 ГБ | 100 ГБ |
+
+Орієнтири для Windows 10/11 x64 з WebView2. Для довгих проєктів залиште місце під оригінали та проміжні копії. Обробка на процесорі також доступна, але може тривати довше. Для прискорення потрібні сумісна NVIDIA, драйвер і відповідні компоненти Setup. Для Large v3 з точним часом слів бажано 8–12 ГБ відеопам’яті.
+
 ## Що нового у 2.0.0
 
 - Новий інтерфейс із трьома розділами. Локальна довідка з пошуком замінила чат Qwen.

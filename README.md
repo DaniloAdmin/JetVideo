@@ -6,6 +6,17 @@ Edit episodes into vertical video, generate offline captions and schedule TikTok
 
 **[Download Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/JetVideo-Setup.exe)** · [Portable ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/JetVideo-Next-2.0.0-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/SHA256SUMS.txt)
 
+## System requirements
+
+| PC | Splitting and Whisper Base | 1080p60 editing | Auto editing and Large v3 |
+|---|---|---|---|
+| Processor | Ryzen 5 2600 / i5-8400 | Ryzen 5 5600 / i5-12400F | Ryzen 7 7700 / i5-14600KF |
+| Memory | 8 GB | 16 GB | 32 GB |
+| Graphics | Integrated | RTX 4060 / 3060 12 GB | RTX 4070 12 GB |
+| Free SSD space | 20 GB | 50 GB | 100 GB |
+
+Guidelines for Windows 10/11 x64 with WebView2. Allow extra space for source media and intermediate files on long projects. CPU processing is available and may take longer. Acceleration requires a compatible NVIDIA GPU, driver and the relevant Setup components. Allow 8–12 GB of VRAM for Large v3 with precise timing.
+
 ## New in 2.0.0
 
 - A redesigned desktop interface with three workspaces and searchable offline help in place of the Qwen chat.
