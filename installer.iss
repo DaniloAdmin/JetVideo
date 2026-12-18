@@ -1,17 +1,14 @@
-﻿#define AppName "JetVideo | AutoPost"
-#define AppVersion "1.2.0"
+﻿#define AppName "JetVideo Next"
+#define AppVersion "2.0.0"
 #define Publisher "JetPost"
 #define AppSite "https://go.jetvideo.workers.dev/"
 #ifndef ToolsDir
-  #define ToolsDir "..\tools"
+  #define ToolsDir "tools"
 #endif
 #ifndef AppBinary
-  #define AppBinary "dist\JetVideo.exe"
+  #define AppBinary "JetVideo Next.exe"
 #endif
 
-#define QwenFile "Qwen3.5-2B-Q4_K_M.gguf"
-#define QwenSHA256 "e93ea852762136ee18062890fdae2ca73fe18e363708da77a7222b21b7649574"
-#define QwenUrl "https://huggingface.co/Xylolabs/Qwen3.5-2B-GGUF/resolve/d79de7f1e37a42a641217af530efc8fdd1f8bcab/" + QwenFile
 #define WhisperFile "ggml-large-v3.bin"
 #define WhisperSHA256 "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"
 #define WhisperUrl "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" + WhisperFile
@@ -19,7 +16,7 @@
 #define WhisperCudaHash "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039"
 
 [Setup]
-AppId={{8AD67C8F-E442-44D7-9B97-B78D94FE0101}
+AppId={{6934973E-0CF5-479F-AD66-668057DA21BE}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -28,11 +25,13 @@ VersionInfoCompany={#Publisher}
 VersionInfoVersion={#AppVersion}
 AppPublisherURL={#AppSite}
 AppSupportURL=https://github.com/DaniloAdmin/JetVideo/issues
-DefaultDirName={localappdata}\Programs\JetVideo
-DefaultGroupName=JetVideo
-UninstallDisplayIcon={app}\JetVideo.exe
+DefaultDirName={localappdata}\Programs\JetVideo Next
+DefaultGroupName=JetVideo Next
+UninstallDisplayIcon={app}\JetVideo Next.exe
 UninstallDisplayName={#AppName}
 OutputDir=dist
+DisableProgramGroupPage=yes
+ShowComponentSizes=no
 OutputBaseFilename=JetVideo-Setup
 Compression=lzma2
 ArchiveExtraction=full
@@ -43,7 +42,7 @@ PrivilegesRequired=lowest
 UsePreviousAppDir=yes
 DisableDirPage=no
 AllowNoIcons=yes
-SetupIconFile=icon.ico
+SetupIconFile=source\icon.ico
 SetupLogging=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -66,9 +65,6 @@ ukrainian.CustomInstall=Вибір компонентів
 russian.CoreDescription=JetVideo, FFmpeg, справка и Whisper Base
 english.CoreDescription=JetVideo, FFmpeg, help, and Whisper Base
 ukrainian.CoreDescription=JetVideo, FFmpeg, довідка й Whisper Base
-russian.QwenDescription=Qwen3.5-2B — локальный помощник (загрузка 1,3 ГБ)
-english.QwenDescription=Qwen3.5-2B — local assistant (1.3 GB download)
-ukrainian.QwenDescription=Qwen3.5-2B — локальний помічник (завантаження 1,3 ГБ)
 russian.LargeDescription=Whisper Large v3 — распознавание речи (загрузка 3,1 ГБ)
 english.LargeDescription=Whisper Large v3 — speech recognition (3.1 GB download)
 ukrainian.LargeDescription=Whisper Large v3 — розпізнавання мовлення (завантаження 3,1 ГБ)
@@ -76,34 +72,34 @@ russian.CudaDescription=Ускорение Whisper на NVIDIA CUDA (загру�
 english.CudaDescription=Whisper acceleration with NVIDIA CUDA (736 MB download)
 ukrainian.CudaDescription=Прискорення Whisper на NVIDIA CUDA (завантаження 736 МБ)
 
+russian.NvDescription=NVIDIA NVENC — монтаж и экспорт с субтитрами (загрузка 119 МБ)
+english.NvDescription=NVIDIA NVENC — montage and subtitle export (119 MB download)
+ukrainian.NvDescription=NVIDIA NVENC — монтаж та експорт із субтитрами (завантаження 119 МБ)
+
 [Types]
 Name: "standard"; Description: "{cm:StandardInstall}"
 Name: "custom"; Description: "{cm:CustomInstall}"; Flags: iscustom
 
 [Components]
 Name: "main"; Description: "{cm:CoreDescription}"; Types: standard custom; Flags: fixed
-Name: "qwen"; Description: "{cm:QwenDescription}"
 Name: "whisperlarge"; Description: "{cm:LargeDescription}"
 Name: "whispercuda"; Description: "{cm:CudaDescription}"
+
+Name: "nvenc"; Description: "{cm:NvDescription}"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"; Flags: unchecked
 
 [Files]
-Source: "{#AppBinary}"; DestDir: "{app}"; Components: main; Flags: ignoreversion
-Source: "JetVideo.portable"; DestDir: "{app}"; DestName: "JetVideo.installed"; Components: main; Flags: ignoreversion
+Source: "{#AppBinary}"; DestName: "JetVideo Next.exe"; DestDir: "{app}"; Components: main; Flags: ignoreversion
  
 Source: "README*.md"; DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "COPYRIGHT.md"; DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "SECURITY.md"; DestDir: "{app}"; Components: main; Flags: ignoreversion
-Source: ".env.example"; DestDir: "{app}"; Components: main; Flags: ignoreversion
-Source: "starter_config.json"; DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "third_party\*"; DestDir: "{app}\third_party"; Components: main; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "docs\*.md"; DestDir: "{app}\docs"; Components: main; Flags: ignoreversion
-Source: "docs\r2-images\*.png"; DestDir: "{app}\docs\r2-images"; Components: main; Flags: ignoreversion
-Source: "docs\buffer-images\*.png"; DestDir: "{app}\docs\buffer-images"; Components: main; Flags: ignoreversion
+Source: "CHANGELOG.md"; DestDir: "{app}\docs"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\ffmpeg.exe"; DestDir: "{app}\tools"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\ffprobe.exe"; DestDir: "{app}\tools"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\whisper\whisper-cli.exe"; DestDir: "{app}\tools\whisper"; Components: main; Flags: ignoreversion
@@ -113,16 +109,6 @@ Source: "{#ToolsDir}\whisper\ggml-silero-v5.1.2.bin"; DestDir: "{app}\tools\whis
 Source: "{#ToolsDir}\whisper\LICENSE-*.txt"; DestDir: "{app}\tools\whisper"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\whisper\PROVENANCE.txt"; DestDir: "{app}\tools\whisper"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\whisper\PROVENANCE-Silero.txt"; DestDir: "{app}\tools\whisper"; Components: main; Flags: ignoreversion
-
-Source: "{#ToolsDir}\qwen\LICENSE-Qwen.txt"; DestDir: "{app}\tools\qwen"; Components: qwen; Flags: ignoreversion
-Source: "{#ToolsDir}\qwen\NOTICE-Qwen.txt"; DestDir: "{app}\tools\qwen"; Components: qwen; Flags: ignoreversion
-Source: "third_party\qwen\PROVENANCE.txt"; DestDir: "{app}\tools\qwen"; Components: qwen; Flags: ignoreversion
-Source: "{#ToolsDir}\qwen\runtime\llama-server.exe"; DestDir: "{app}\tools\qwen\runtime"; Components: qwen; Flags: ignoreversion
-Source: "{#ToolsDir}\qwen\runtime\*.dll"; DestDir: "{app}\tools\qwen\runtime"; Components: qwen; Flags: ignoreversion
-Source: "{#ToolsDir}\qwen\runtime\LICENSE-*"; DestDir: "{app}\tools\qwen\runtime"; Components: qwen; Flags: ignoreversion
-Source: "{#QwenUrl}"; DestName: "{#QwenFile}"; DestDir: "{app}\tools\qwen"; \
-  Components: qwen; ExternalSize: 1_339_752_288; Hash: "{#QwenSHA256}"; Flags: external download ignoreversion; \
-  Check: NeedsModel('{app}\tools\qwen\{#QwenFile}', '{#QwenSHA256}')
 
 Source: "{#ToolsDir}\whisper\PROVENANCE-Large-v3.txt"; DestDir: "{app}\tools\whisper"; Components: whisperlarge; Flags: ignoreversion
 Source: "{#WhisperUrl}"; DestName: "{#WhisperFile}"; DestDir: "{app}\tools\whisper"; \
@@ -134,12 +120,16 @@ Source: "{#WhisperCudaUrl}"; DestName: "whisper-cuda.zip"; DestDir: "{app}\tools
   Excludes: "bench.exe,command.exe,main.exe,parakeet*,llama*,SDL*,stream.exe,test-*,wchess.exe,whisper-bench.exe,whisper-command.exe,whisper-lsp.exe,whisper-quantize.exe,whisper-server.exe,whisper-stream.exe,whisper-talk-llama.exe,whisper-vad-speech-segments.exe,nvblas*,nvrtc*"; \
   Flags: external download extractarchive ignoreversion recursesubdirs
 
+Source: "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip"; DestName: "nvenc.zip"; DestDir: "{app}\tools\nvenc"; \
+  Components: nvenc; ExternalSize: 330_000_000; Hash: "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"; \
+  Excludes: "ffplay.exe,ffprobe.exe"; Flags: external download extractarchive ignoreversion recursesubdirs
+
 [Icons]
-Name: "{group}\JetVideo"; Filename: "{app}\JetVideo.exe"
-Name: "{autodesktop}\JetVideo"; Filename: "{app}\JetVideo.exe"; Tasks: desktopicon
+Name: "{group}\JetVideo Next"; Filename: "{app}\JetVideo Next.exe"
+Name: "{autodesktop}\JetVideo Next"; Filename: "{app}\JetVideo Next.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\JetVideo.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\JetVideo Next.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -149,9 +139,9 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
-    if RegQueryStringValue(HKCU, Key, 'JetVideo', Command) and
-       (CompareText(Command, ExpandConstant('"{app}\JetVideo.exe" --windows-startup')) = 0) then
-      RegDeleteValue(HKCU, Key, 'JetVideo');
+    if RegQueryStringValue(HKCU, Key, 'JetVideo Next', Command) and
+       (CompareText(Command, ExpandConstant('"{app}\JetVideo Next.exe" --windows-startup')) = 0) then
+      RegDeleteValue(HKCU, Key, 'JetVideo Next');
   end;
 end;
 
@@ -166,9 +156,6 @@ begin
     try
       ExistingHash := GetSHA256OfFile(Path);
       Result := CompareText(ExistingHash, ExpectedHash) <> 0;
-      if (CompareText(ExpectedHash, '{#QwenSHA256}') = 0) and
-         (CompareText(ExistingHash, '2995b2b0b92054d7f538147f9504a774fd44bc2ce3a3119da447f19d9a57c20d') = 0) then
-        Result := False;
     except
       Log('Could not verify the existing model: ' + Path);
     end;

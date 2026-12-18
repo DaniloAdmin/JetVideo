@@ -1,3 +1,5 @@
+> JetVideo 1.2.0 · Архив. В Next ключи находятся в «Публикации → Подключения».
+
 # Как подключить Cloudflare R2 к JetVideo
 
 [English](R2_SETUP.md) · [Українська](R2_SETUP.uk.md) · [К основному руководству](../README.ru.md)

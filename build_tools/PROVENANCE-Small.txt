@@ -1,0 +1,18 @@
+Whisper Small multilingual model for JetVideo
+
+The OpenAI Whisper Small weights were converted to whisper.cpp GGML format by
+the upstream whisper.cpp project and are available under the MIT License.
+The model contains the full original weights rather than a quantized variant.
+
+Pinned upstream model
+https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin
+
+SHA-256  1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b
+File     ggml-small.bin
+Bytes    487601967
+
+Original model and license
+https://github.com/openai/whisper#available-models-and-languages
+https://github.com/openai/whisper/blob/main/LICENSE
+
+Retain LICENSE-Whisper-model.txt beside the model.

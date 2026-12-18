@@ -1,0 +1,55 @@
+dialog:has(.workbench){width:min(1120px,97vw);max-width:none}
+dialog>.bar h2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.workbench{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(380px,1fr);gap:22px}
+.workbench>*{min-width:0}
+.workbench .bar{margin:0}
+.workbench .inspector{border-left:1px solid var(--line);padding-left:18px;max-height:calc(100vh - 106px);overflow:auto;padding-right:6px}
+.monitor{position:relative;align-self:center;max-width:100%;max-height:39vh;width:auto;height:36vh;aspect-ratio:16/9;background:#07080c;overflow:hidden;border-radius:10px}
+.monitor #screen,.monitor #overlay>*{width:100%;height:100%;object-fit:contain}
+.monitor #overlay{position:absolute;transform:translate(-50%,-50%);text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;cursor:move;user-select:none;touch-action:none;line-height:1.18;font-weight:700}
+.monitor #overlay:has(*){pointer-events:none}
+details summary{font-weight:600;cursor:pointer}
+details[open] summary{margin-bottom:12px;color:var(--vio)}
+details p{line-height:1.65;margin:0 0 14px}
+.workbench .three{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.workbench input[type=color]{height:33px;padding:3px}
+.workbench .actions{align-items:center;flex-wrap:wrap}
+.workbench .actions:has(input[type=number]){align-items:end}
+.workbench .actions label{min-width:0}
+.workbench .three+.actions{margin-top:12px}
+.workbench input,.workbench select,.workbench textarea{min-width:0;width:100%}
+.workbench input[type=checkbox]{width:auto}
+.workbench .cue{padding:9px 12px;background:var(--card);border:1px solid transparent;border-radius:10px;margin:0 0 7px}
+.cue .row input{font-variant-numeric:tabular-nums;padding:4px 6px}
+.cue textarea{margin-top:6px;resize:vertical;display:block;line-height:1.4;min-height:44px}
+.cue.playing{border-color:var(--vio);background:#27243e}
+.cue:focus-within{border-color:var(--green)}
+#fixes{max-height:125px;overflow:auto}
+#fixes:empty{display:none}
+#cueList{min-height:160px;overflow:auto;flex:1}
+.task{position:sticky;top:0;z-index:5;padding:8px 12px;background:var(--soft);border-radius:8px}
+.task span{flex:1}
+dialog:has(.task) .workbench,dialog:has(.task)>.bar button{pointer-events:none;opacity:.6}
+.toolsPanel{overflow:auto}
+#answers summary{font-size:14px}
+#answers .card{overflow-wrap:anywhere}
+#problem:not(:empty){position:sticky;bottom:0;background:var(--side);padding:9px;border:1px solid var(--err);border-radius:8px}
+@media(max-height:750px){.workbench .monitor{height:30vh}.workbench .stack{gap:8px}.workbench .pad{padding:10px}.workbench .three{gap:5px}.workbench input,.workbench select{padding:6px 8px}.workbench .inspector{max-height:calc(100vh - 92px)}}
+
+.workbench .monitor:has(#overlay:empty) #overlay{display:none}
+dialog:has(.workbench)>.stack{gap:0}
+dialog:has(.workbench) #problem:empty{display:none}
+.workbench input[type=range]{padding:0;accent-color:var(--vio)}
+.workbench .monitor:has(+.row #subSeek){height:32vh}
+@media(max-height:700px){dialog:has(.workbench){padding:14px 18px}dialog:has(.workbench)>.bar{margin-bottom:10px}.workbench .monitor:has(+.row #subSeek){height:36vh}}
+
+.lane h3{margin:16px 0 6px;font-size:12px}
+.lane .pending{width:100%;text-align:left;justify-content:space-between;margin-bottom:4px}
+.event{display:flex;gap:10px;align-items:baseline;overflow-wrap:anywhere}
+.event small{flex:none;font-variant-numeric:tabular-nums}
+.event.success{color:var(--green)}
+.event.muted{color:var(--dim)}
+.event.warning{color:#f3ba67}
+.event.queue{color:#9bbcf8}
+.pipeline .flat{padding:2px 5px}
+

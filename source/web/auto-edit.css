@@ -1,0 +1,51 @@
+dialog:has(.flow),dialog:has(#flowSub){width:min(1160px,98vw);max-width:none;padding:16px 22px}
+dialog:has(.flow)>.bar,dialog:has(#flowSub)>.bar{margin-bottom:10px}
+dialog:has(.flow) #problem:not(:empty),dialog:has(#flowSub) #problem:not(:empty){position:sticky;bottom:0;background:#301c25;z-index:3}
+.flowSteps{display:flex;gap:16px;justify-content:space-between;border-bottom:1px solid var(--line);margin-bottom:14px}
+.flowSteps span{display:flex;align-items:center;gap:7px;font-size:12px;padding:6px 3px 11px;color:var(--dim);border-bottom:2px solid transparent}
+.flowSteps svg{width:12px;height:12px}
+.flowSteps .now{color:#c3bcff;border-color:var(--vio)}
+.flowSteps .past svg,.flowStatus svg{color:var(--green)}
+.flowActions{border-top:1px solid var(--line);padding:12px 0 2px;position:sticky;bottom:-2px;background:var(--side);margin-top:14px}
+.flowOrder{max-width:840px;margin:auto;padding:4px 0;gap:9px}
+.flowOrder details button{max-width:100%;overflow:hidden}
+.flowSource,.flowFile,.flowJoin{padding:8px 12px;border-radius:8px;background:var(--card)}
+.flowSource>.thumb{width:76px;height:44px;object-fit:cover;border-radius:5px}
+.flowSource>small{min-width:20px;text-align:center}
+.flowGrid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(330px,1fr);gap:20px}
+.flowGrid>*{min-width:0}
+.flowGrid>.stack:first-child{gap:8px}
+.flowSide{padding:0 8px 2px 16px;border-left:1px solid var(--line);overflow:auto;max-height:calc(100vh - 208px);gap:10px}
+.flowSide select,.flowSide input,.flowSide textarea{min-width:0;max-width:100%}
+.flowSide .bar,.flowGrid .bar{margin:0}
+.flowStatus{width:100%;justify-content:flex-start;white-space:normal;text-align:left;padding:10px}
+.flowStatus span{display:block}
+.flowStatus.active{border-color:var(--vio);background:#24213c}
+.flowSpan{border-top:1px solid var(--line);padding-top:10px;gap:6px}
+.flowSpan>.two{grid-template-columns:1fr auto;align-items:end}
+.flowSpan button{padding:7px}
+.flowTrack{height:10px;position:relative;background:#146358;border-radius:4px;overflow:hidden}
+.flowTrack span{position:absolute;height:100%;background:#f6956b}
+.flowJoin{font-size:12px}
+.flowJoin small{display:block;font-variant-numeric:tabular-nums}
+.flowJoin button{font-size:11px;padding:5px 8px}
+.flowNumbers label{width:65px}
+.flowFile small{display:block}
+.flowPreview #flowSample,.flowPreview video{height:calc(100vh - 264px);min-height:220px}
+.flowPreview #flowSample{display:grid;place-items:center;background:#08090d;border-radius:9px}
+.flowResult video{height:calc(100vh - 246px);min-height:225px}
+.flowPath{word-break:break-all}
+#flowSub .actions{margin-bottom:2px}
+dialog:has(#flowSub) .workbench .inspector{max-height:calc(100vh - 216px)}
+dialog:has(.flow) .task,dialog:has(#flowSub) .task{position:sticky;top:0;background:var(--side);z-index:3}
+@media(max-height:720px){
+ .flowGrid video{height:30vh}
+ .flowPreview video,.flowPreview #flowSample{height:calc(100vh - 254px)}
+ .flowJoin{padding:4px 9px}
+ .flowGrid>.stack:first-child{gap:5px}
+ .flowSide{max-height:calc(100vh - 185px)}
+ .flowSource{padding:5px 10px}
+ .flowActions{margin-top:8px;padding-top:9px}
+ .flowSteps{margin-bottom:10px}
+ dialog:has(#flowSub) .monitor{height:25vh}
+}

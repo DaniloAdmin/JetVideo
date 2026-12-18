@@ -1,25 +1,14 @@
 [
   {
-    "name": "Pygments",
-    "version": "2.21.0",
-    "license": "BSD-2-Clause",
-    "files": [
-      "third_party/Pygments/AUTHORS",
-      "third_party/Pygments/LICENSE"
-    ]
-  },
-  {
     "name": "altgraph",
     "version": "0.17.5",
-    "license": "MIT",
     "files": [
       "third_party/altgraph/LICENSE"
     ]
   },
   {
     "name": "boto3",
-    "version": "1.43.123",
-    "license": "Apache-2.0",
+    "version": "1.45.0",
     "files": [
       "third_party/boto3/LICENSE",
       "third_party/boto3/NOTICE"
@@ -27,75 +16,73 @@
   },
   {
     "name": "botocore",
-    "version": "1.43.123",
-    "license": "Apache-2.0",
+    "version": "1.45.0",
     "files": [
       "third_party/botocore/LICENSE.txt",
       "third_party/botocore/NOTICE"
     ]
   },
   {
-    "name": "certifi",
-    "version": "2026.10.23",
-    "license": "MPL-2.0",
+    "name": "bottle",
+    "version": "0.13.5",
     "files": [
-      "third_party/certifi/LICENSE"
+      "third_party/bottle/licenses/LICENSE"
+    ]
+  },
+  {
+    "name": "certifi",
+    "version": "2026.11.20",
+    "files": [
+      "third_party/certifi/licenses/LICENSE"
+    ]
+  },
+  {
+    "name": "cffi",
+    "version": "2.1.1",
+    "files": [
+      "third_party/cffi/licenses/LICENSE"
     ]
   },
   {
     "name": "charset-normalizer",
-    "version": "3.5.2",
-    "license": "MIT",
+    "version": "3.5.3",
     "files": [
-      "third_party/charset-normalizer/LICENSE"
+      "third_party/charset-normalizer/licenses/LICENSE"
     ]
   },
   {
-    "name": "colorama",
-    "version": "0.4.6",
-    "license": "See upstream",
+    "name": "clr_loader",
+    "version": "0.3.1",
     "files": [
-      "third_party/colorama/LICENSE.txt"
+      "third_party/clr_loader/licenses/LICENSE"
     ]
   },
   {
     "name": "idna",
-    "version": "3.20",
-    "license": "BSD-3-Clause",
+    "version": "3.22",
     "files": [
-      "third_party/idna/LICENSE.md"
-    ]
-  },
-  {
-    "name": "iniconfig",
-    "version": "2.3.1",
-    "license": "MIT",
-    "files": [
-      "third_party/iniconfig/LICENSE"
+      "third_party/idna/licenses/LICENSE.md"
     ]
   },
   {
     "name": "jmespath",
     "version": "1.1.0",
-    "license": "MIT",
     "files": [
       "third_party/jmespath/LICENSE"
     ]
   },
   {
     "name": "packaging",
-    "version": "26.3",
-    "license": "Apache-2.0 OR BSD-2-Clause",
+    "version": "26.4",
     "files": [
-      "third_party/packaging/LICENSE",
-      "third_party/packaging/LICENSE.APACHE",
-      "third_party/packaging/LICENSE.BSD"
+      "third_party/packaging/licenses/LICENSE",
+      "third_party/packaging/licenses/LICENSE.APACHE",
+      "third_party/packaging/licenses/LICENSE.BSD"
     ]
   },
   {
     "name": "pefile",
     "version": "2024.8.26",
-    "license": "MIT",
     "files": [
       "third_party/pefile/LICENSE"
     ]
@@ -103,71 +90,77 @@
   {
     "name": "pillow",
     "version": "13.0.0",
-    "license": "MIT-CMU",
     "files": [
-      "third_party/pillow/LICENSE"
+      "third_party/pillow/licenses/LICENSE"
     ]
   },
   {
     "name": "pip",
     "version": "25.0.1",
-    "license": "MIT",
     "files": [
+      "third_party/pip/AUTHORS.txt",
       "third_party/pip/LICENSE.txt"
     ]
   },
   {
-    "name": "pluggy",
-    "version": "1.7.0",
-    "license": "MIT",
+    "name": "proxy_tools",
+    "version": "0.1.0",
+    "files": []
+  },
+  {
+    "name": "pycparser",
+    "version": "3.12",
     "files": [
-      "third_party/pluggy/LICENSE"
+      "third_party/pycparser/licenses/LICENSE"
     ]
   },
   {
     "name": "pyinstaller",
     "version": "6.22.3",
-    "license": "GPLv2-or-later with a special exception which allows to use PyInstaller to build and distribute non-free programs (including commercial ones)",
     "files": [
-      "third_party/pyinstaller/COPYING.txt"
+      "third_party/pyinstaller/licenses/COPYING.txt"
     ]
   },
   {
     "name": "pyinstaller-hooks-contrib",
-    "version": "2026.9",
-    "license": "See upstream",
+    "version": "2026.11",
     "files": [
-      "third_party/pyinstaller-hooks-contrib/LICENSE"
+      "third_party/pyinstaller-hooks-contrib/licenses/LICENSE"
     ]
   },
   {
-    "name": "pytest",
-    "version": "9.2.0",
-    "license": "MIT",
+    "name": "pythonnet",
+    "version": "3.2.1",
     "files": [
-      "third_party/pytest/LICENSE"
+      "third_party/pythonnet/licenses/AUTHORS.md",
+      "third_party/pythonnet/licenses/LICENSE"
     ]
   },
   {
     "name": "python-dateutil",
-    "version": "2.9.0.post0",
-    "license": "Dual License",
+    "version": "4.0.0",
     "files": [
-      "third_party/python-dateutil/LICENSE"
+      "third_party/python-dateutil/licenses/AUTHORS.md",
+      "third_party/python-dateutil/licenses/LICENSE"
     ]
   },
   {
     "name": "python-dotenv",
     "version": "1.2.4",
-    "license": "BSD-3-Clause",
     "files": [
-      "third_party/python-dotenv/LICENSE"
+      "third_party/python-dotenv/licenses/LICENSE"
+    ]
+  },
+  {
+    "name": "pywebview",
+    "version": "6.2.1",
+    "files": [
+      "third_party/pywebview/licenses/LICENSE"
     ]
   },
   {
     "name": "pywin32-ctypes",
     "version": "0.2.3",
-    "license": "BSD-3-Clause",
     "files": [
       "third_party/pywin32-ctypes/LICENSE.txt"
     ]
@@ -175,16 +168,14 @@
   {
     "name": "requests",
     "version": "2.34.2",
-    "license": "Apache-2.0",
     "files": [
-      "third_party/requests/LICENSE",
-      "third_party/requests/NOTICE"
+      "third_party/requests/licenses/LICENSE",
+      "third_party/requests/licenses/NOTICE"
     ]
   },
   {
     "name": "s3transfer",
-    "version": "0.19.3",
-    "license": "Apache License 2.0",
+    "version": "0.19.4",
     "files": [
       "third_party/s3transfer/LICENSE.txt",
       "third_party/s3transfer/NOTICE.txt"
@@ -193,50 +184,51 @@
   {
     "name": "setuptools",
     "version": "84.2.1",
-    "license": "MIT",
     "files": [
+      "third_party/setuptools/licenses/LICENSE",
       "third_party/setuptools/LICENSE",
-      "third_party/setuptools/1-LICENSE",
-      "third_party/setuptools/2-LICENSE",
-      "third_party/setuptools/3-LICENSE",
-      "third_party/setuptools/4-LICENSE",
-      "third_party/setuptools/5-LICENSE",
-      "third_party/setuptools/6-LICENSE",
-      "third_party/setuptools/7-LICENSE",
-      "third_party/setuptools/8-LICENSE",
-      "third_party/setuptools/LICENSE.APACHE",
-      "third_party/setuptools/LICENSE.BSD",
-      "third_party/setuptools/11-LICENSE",
-      "third_party/setuptools/12-LICENSE",
-      "third_party/setuptools/LICENSE.txt",
-      "third_party/setuptools/14-LICENSE",
-      "third_party/setuptools/NOTICE",
-      "third_party/setuptools/16-NOTICE"
+      "third_party/setuptools/LICENSE",
+      "third_party/setuptools/licenses/LICENSE",
+      "third_party/setuptools/LICENSE",
+      "third_party/setuptools/licenses/LICENSE",
+      "third_party/setuptools/licenses/LICENSE",
+      "third_party/setuptools/licenses/LICENSE",
+      "third_party/setuptools/licenses/LICENSE",
+      "third_party/setuptools/licenses/LICENSE.APACHE",
+      "third_party/setuptools/licenses/LICENSE.BSD",
+      "third_party/setuptools/licenses/LICENSE",
+      "third_party/setuptools/licenses/LICENSE",
+      "third_party/setuptools/licenses/LICENSE.txt",
+      "third_party/setuptools/licenses/LICENSE"
     ]
   },
   {
-    "name": "six",
-    "version": "1.17.0",
-    "license": "MIT",
+    "name": "spylls",
+    "version": "0.1.7",
     "files": [
-      "third_party/six/LICENSE"
+      "third_party/spylls/LICENSE"
+    ]
+  },
+  {
+    "name": "typing_extensions",
+    "version": "4.16.0",
+    "files": [
+      "third_party/typing_extensions/licenses/LICENSE"
     ]
   },
   {
     "name": "tzdata",
     "version": "2026.6",
-    "license": "Apache-2.0",
     "files": [
-      "third_party/tzdata/LICENSE",
-      "third_party/tzdata/LICENSE_APACHE"
+      "third_party/tzdata/licenses/LICENSE",
+      "third_party/tzdata/licenses/licenses/LICENSE_APACHE"
     ]
   },
   {
     "name": "urllib3",
-    "version": "2.8.0",
-    "license": "MIT",
+    "version": "2.8.1",
     "files": [
-      "third_party/urllib3/LICENSE.txt"
+      "third_party/urllib3/licenses/LICENSE.txt"
     ]
   }
 ]

@@ -1,3 +1,5 @@
+> JetVideo 1.2.0 · Архив. В Next ключи находятся в «Публикации → Подключения».
+
 # Get a Buffer API key for JetVideo
 
 JetVideo uses the key to find your TikTok channel in Buffer and send videos to its queue. Sign in to Buffer and verify your email address if you haven't already done so.

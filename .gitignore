@@ -62,3 +62,14 @@ __pycache__/
 *.egg-info/
 .idea/
 .vscode/
+
+.venv/
+node_modules/
+checks/
+tools/
+*.spec
+*.bin
+*.log
+*.sqlite3*
+JetVideo Data/
+!JetVideo.spec

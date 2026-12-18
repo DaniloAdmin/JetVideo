@@ -1,0 +1,12 @@
+Whisper Large-v3 for JetVideo
+
+File: ggml-large-v3.bin
+Size: 3095033483 bytes
+SHA-256: 64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2
+Model revision: 5359861c739e955e79d9a303bcbc70fb988958b1
+Git blob: 30488f6b9eeae93e026c978ac7a3190274732ea2
+
+OpenAI Whisper Large-v3 in full, unquantized GGML format for whisper.cpp.
+Source: https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3.bin
+Upstream model: https://huggingface.co/openai/whisper-large-v3
+License: MIT, Copyright (c) 2022 OpenAI. See LICENSE-Whisper-model.txt.

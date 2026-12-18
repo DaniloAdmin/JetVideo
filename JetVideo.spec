@@ -1,45 +1,50 @@
-import base64
-from pathlib import Path
-
+# -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_data_files
 from PyInstaller.utils.hooks import collect_all
-from PyInstaller.utils.win32 import versioninfo as vi
-import runpy
+
+datas = [('source/web', 'web'), ('source/icon.ico', '.'), ('source/starter_config.json', '.'), ('source/locales', 'locales'), ('source/third_party', 'third_party')]
+binaries = []
+hiddenimports = ['webview.platforms.edgechromium', 'webview.platforms.winforms']
+datas += collect_data_files('webview')
+tmp_ret = collect_all('spylls')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('tzdata')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
-version = runpy.run_path(str(Path(SPECPATH) / 'app_info.py'))['DISPLAY_VERSION']
-numbers = (*map(int, version.split('.')), 0)
-file_info = vi.VSVersionInfo(
-    ffi=vi.FixedFileInfo(filevers=numbers, prodvers=numbers, flags=0, fileType=1),
-    kids=[vi.StringFileInfo([vi.StringTable('040904B0', [
-        vi.StringStruct(key, value) for key, value in {
-            'CompanyName': 'JetPost', 'ProductName': 'JetVideo',
-            'FileDescription': 'JetVideo | AutoPost', 'OriginalFilename': 'JetVideo.exe',
-            'FileVersion': version, 'ProductVersion': version,
-        }.items()
-    ])]), vi.VarFileInfo([vi.VarStruct('Translation', [1033, 1200])])])
-
-
-class JetVideoSplash(Splash):
-    def generate_script(self):
-        hooks = Path(SPECPATH) / 'build_hooks'
-        motion = (hooks / 'launch_motion.tcl').read_text(encoding='utf-8')
-        sprites = base64.b64encode((hooks / 'launch_motion.png').read_bytes()).decode('ascii')
-        script = super().generate_script() + '\n' + motion.replace('@LOGO_SPRITES@', sprites)
-        Path(self.script_name).write_text(script, encoding='utf-8')
-        return script
-
-
-td, tb, ti = collect_all('tzdata')
-datas = [('starter_config.json', '.'), ('icon.ico', '.'), ('README.md', '.'),
-         ('README.ru.md', '.'), ('README.uk.md', '.'), ('locales', 'locales'), ('docs', 'docs'),
-         ('SECURITY.md', '.'), ('.env.example', '.'), ('LICENSE', '.'), ('COPYRIGHT.md', '.'),
-         ('THIRD_PARTY_NOTICES.md', '.'), ('third_party', 'third_party')] + td
-a = Analysis(['studio.py'], pathex=[], binaries=tb, datas=datas,
-             hiddenimports=ti, hookspath=['build_hooks'], hooksconfig={},
-             runtime_hooks=[], excludes=['pytest'], noarchive=False, optimize=0)
+a = Analysis(
+    ['source/ci_entry.py'],
+    pathex=[],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
 pyz = PYZ(a.pure)
-splash = JetVideoSplash('launch_splash.png', a.binaries, a.datas, center='active', always_on_top=False)
-exe = EXE(pyz, a.scripts, splash, splash.binaries, a.binaries, a.datas, [], name='JetVideo',
-          debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
-          runtime_tmpdir=None, console=False, disable_windowed_traceback=False,
-          icon='icon.ico', version=file_info)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name='JetVideo',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=['source/icon.ico'],
+)
