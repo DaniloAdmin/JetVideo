@@ -7,7 +7,7 @@ sys.path.insert(0,'source')
 from next_core import Core,bot,portfolio
 from next_features import guide
 with tempfile.TemporaryDirectory() as t:
-    root=Path(t)
+    root=Path(t).resolve()  # Expand Windows runner short paths just as the folder picker does.
     c=Core(root/'home')
     pid='original'
     def do(cmd,**kw):return c.task(cmd,dict(pid=pid,**kw))
