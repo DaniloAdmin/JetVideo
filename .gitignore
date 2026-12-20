@@ -73,3 +73,5 @@ tools/
 *.sqlite3*
 JetVideo Data/
 !JetVideo.spec
+
+!loops/[0-9][0-9].mp4

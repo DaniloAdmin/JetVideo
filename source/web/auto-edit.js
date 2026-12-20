@@ -59,10 +59,11 @@ function flowOrder(){
  </div>`).join('')
  const library=sourceList.length?`<details><summary>Добавить из медиатеки</summary>
   ${sourceList.map(f=>b('flowAdd','plus',f.name,'flat',f.id)).join('')}</details>`:''
- flowPage(0,`<div class="flowOrder stack">${head}${rows||empty('film','Выбери серии')}${library}
+ flowPage(0,`<div class="flowOrder stack">${head}<div class="pcBox" id="pcEstimate">Оцениваем длительность…</div>${rows||empty('film','Выбери серии')}${library}
  ${check('flowLocal','Только локальный поиск',flow.localOnly)}
  <small>JetVideo удалит подтверждённые опенинги и эндинги. Спорные фрагменты и повторы можно проверить на следующем шаге.</small></div>`,
  `<span class="spacer"></span>${b('flowScan','scan-search','Найти и вырезать','primary')}`)
+ pcEstimate()
  $('#flowLocal').onchange=e=>{flow.localOnly=e.target.checked}
 }
 async function flowScan(onlySelected){
@@ -198,6 +199,7 @@ function flowInvalidate(){
  if($('#flowSample')){
   $('#flowSample').innerHTML=empty('clapperboard','Проверь первые 10 секунд','Пример обновится по кнопке «Создать пробу»')
   $('[data-act=flowRender]').disabled=true
+  pcEstimate(flow.rows.reduce((t,r)=>t+r.kept.reduce((v,i)=>v+i.end-i.start,0),0))
   icons()
  }
 }
@@ -205,6 +207,7 @@ function flowStyle(){
  const project=flow.project,l=project.layers
  const file=(role,title)=>`<div class="row flowFile">
   <span class="clip"><small>${title}</small>${esc(flow[role]||'Выбрать файл')}</span>
+  ${role==='loop'?b('flowBalls','shuffle',l.loop.ballOrder?'Перемешать':'Сгенерировать','pine'):''}
   ${b('flowFile','folder-open','','',role)}
   ${l[role].id?b('flowClear','x','','flat',role):''}</div>`
  const text=(key,title)=>`<label>${title}<textarea rows="2" maxlength="400" id="flow_${key}">${esc(l[key].text)}</textarea></label>`
@@ -217,9 +220,10 @@ function flowStyle(){
  const duration=flow.rows.reduce((total,r)=>total+r.kept.reduce((sum,i)=>sum+i.end-i.start,0),0)
  flowPage(2,`<div class="flowGrid">
   <div class="stack flowPreview"><div id="flowSample">${sample}</div>
-  <div class="bar"><small>${flow.rows.length} сер. · ${stamp(duration)} · 1080 × 1920 · 60 fps</small>${b('flowSample','play','Создать пробу')}</div></div>
+  <div class="bar"><small>${flow.rows.length} сер. · ${stamp(duration)} · 1080 × 1920 · 60 fps</small>${b('flowSample','play','Создать пробу')}</div><div class="pcBox" id="pcEstimate">Оцениваем длительность…</div></div>
   <div class="stack flowSide">${right}</div></div>`,
   b('flowBackReview','arrow-left','Склейки')+'<span class="spacer"></span>'+b('flowRender','clapperboard','Смонтировать','primary'))
+ pcEstimate(duration)
  $('[data-act=flowRender]').disabled=!flow.sample
  for(const key of ['title','label']){
   $('#flow_'+key).oninput=e=>{
@@ -248,6 +252,7 @@ function flowStyle(){
     const next=mxTemplate(mode)
     for(const role of ['title','label'])next.layers[role].text=l[role].text
     for(const role of ['loop','bg'])if(l[role].id)next.layers[role].id=l[role].id
+    if(l.loop.ballOrder)Object.assign(next.layers.loop,{ballOrder:l.loop.ballOrder,zoom:1,panX:50,panY:50})
     flow.project=next
    }
    flowInvalidate();flowStyle()
@@ -258,10 +263,12 @@ async function flowRender(sample){
  const project=flowProject(sample)
  if(!sample&&!flow.sample)throw Error('Сначала создай пробу')
  if(!project.layers.main.visible)throw Error('В пресете скрыта основная дорожка')
- if(!project.layers.bg.id||!project.layers.loop.id)throw Error('Выбери луп и фон')
+ if(!project.layers.bg.id||!project.layers.loop.id)throw Error('Выбери фон и добавь луп из файла или сгенерируй его')
  await flowSave()
+ const now=performance.now()
  const result=await job('renderMontage',{project})
  if(sample){
+  result.pcSpeed=Math.min(10,flow.rows.reduce((sum,r)=>sum+r.kept.reduce((t,i)=>t+i.end-i.start,0),0))*1000/Math.max(1,performance.now()-now)
   flow.sample=result
   flowStyle()
   $('#flowPlayer').play().catch(()=>{})
@@ -415,16 +422,25 @@ async function flowAction(a,k){
    await flowCheckpoint(2)
    return flowStyle()
   case 'flowBackReview':await flowCheckpoint(1);return flowReview()
+  case 'flowBalls':{
+   const {media,options}=await generateBalls(flow.project.layers.loop)
+   Object.assign(flow.project.layers.loop,options)
+   flow.loop=media.name
+   flowInvalidate();flowStyle()
+   toast('Шарики · смена сцены каждые 12 секунд')
+   return
+  }
   case 'flowFile':{
    const media=await api('pickMontage')
    if(!media.length)return
    if(media.length!==1||media[0].kind!==(k==='bg'?'image':'video'))throw Error(k==='bg'?'Выбери одну картинку':'Выбери один видеофайл')
+   delete flow.project.layers[k].ballOrder
    Object.assign(flow.project.layers[k],{id:media[0].id,visible:true,offset:0})
    flow[k]=media[0].name
    flowInvalidate()
    return flowStyle()
   }
-  case 'flowClear':delete flow.project.layers[k].id;delete flow[k];flowInvalidate();return flowStyle()
+  case 'flowClear':delete flow.project.layers[k].ballOrder;delete flow.project.layers[k].id;delete flow[k];flowInvalidate();return flowStyle()
   case 'flowSample':return await flowRender(true)
   case 'flowRender':return await flowRender(false)
   case 'flowSettings':await flowCheckpoint(2);return flowStyle()

@@ -4,6 +4,7 @@ from watch_log import parse_watch_event
 import webview, threading, mimetypes, re, secrets, json, os, sys, ctypes
 from pathlib import Path
 from process_lock import exclusive_workspace
+import updater
 
 class Local(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
@@ -53,10 +54,31 @@ class Local(BaseHTTPRequestHandler):
 class Bridge:
     def __init__(self,c):
         self._core=c
+        self._updates=updater.Updates(BASE)
     def call(self,cmd,data):
         c=self._core
         try:
-            if cmd=='state':ret=c.snapshot()
+            if self._updates.restart:
+                return {'error':'JetVideo перезапускается'}
+            if cmd=='updateCheck':
+                ret=self._updates.check()
+            elif cmd=='updateProgress':
+                ret=self._updates.percent
+            elif cmd=='updateDownload':
+                ret=self._updates.download()
+            elif cmd=='updatePage':
+                os.startfile('https://github.com/DaniloAdmin/JetVideo/releases/latest')
+                ret=True
+            elif cmd=='updateInstall':
+                if not self._updates.stage or c.jobs.locked() or c.watching or c.cut:
+                    raise ValueError('Заверши обработку и останови WATCH перед обновлением.')
+                self._updates.restart=True
+                threading.Timer(.45,self._window.destroy).start()
+                ret=True
+            elif cmd=='state':ret=c.snapshot()
+            elif cmd in ('pcState','pcChoice','pcEstimate','pcTest','pcApply'):
+                from performance import handle
+                ret=handle(c,cmd,data)
             elif cmd=='flowNotify':
                 self._notify(data['stage'])
                 ret=True
@@ -72,6 +94,19 @@ class Bridge:
                     ret.append(dict(time=event.time,kind=event.kind,tone=event.tone,profile=event.profile,message=event.message,
                                     queue=event.queue,repeat=bool(event.repeat_key)))
             elif cmd=='info':ret=c.info(data['id'])
+            elif cmd=='pickCoverVideo':
+                from media_files import video_number
+                files = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                        file_types=('Видео (*.mp4;*.mov;*.webm)',))
+                ret = None
+                if files:
+                    path = Path(files[0])
+                    ret = dict(**c.register(path),part=video_number(path))
+            elif cmd=='pickCover':
+                import covers
+                files = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                        file_types=('Обложка (*.png;*.jpg;*.jpeg;*.webp)',))
+                ret = covers.import_image(c.store.get(data['pid']).root, Path(files[0])) if files else None
             elif cmd in ('pickSingle','pickBanner','pickSrt'):
                 types={'pickSingle':'Видео (*.mp4;*.mov;*.webm)','pickBanner':'Баннеры (*.png;*.jpg;*.jpeg;*.mp4;*.mov;*.webm)','pickSrt':'Субтитры (*.srt)'}
                 files=self._window.create_file_dialog(webview.FileDialog.OPEN,file_types=(types[cmd],))
@@ -205,8 +240,14 @@ def launch(c,test=None):
     w.events.restored+=restored
     w.events.before_show+=secure
     def loaded():
+        if not test and '--second' not in sys.argv:
+            c.start_cleanup()
         w.dom.get_element('body').events.drop += drop
         w.evaluate_js("startNext().then(()=>render('montage'));true" if '--montage' in sys.argv else 'startNext();true')
+        updated = len(sys.argv)==3 and sys.argv[1]=='--updated'
+        if updated:
+            threading.Thread(target=updater.cleanup,args=(BASE,sys.argv[2]),daemon=True).start()
+        w.evaluate_js('startUpdates(...'+json.dumps([updater.VERSION,not second and bool(getattr(sys,"frozen",False)),updated])+');true')
         if test:test(w,c)
         elif '--second' not in sys.argv:
             ids=c.recovery.restore()
@@ -215,24 +256,41 @@ def launch(c,test=None):
                     try:c.task('watch',dict(pid=ids[0],restore=ids))
                     except Exception as exc:c.log('WATCH · '+str(exc))
                 threading.Thread(target=resume,daemon=True).start()
+    def post_notice(message):
+        # WebView2 cannot service synchronous JS while handling FormClosing.
+        def later():
+            try:w.evaluate_js("toast("+json.dumps(message)+")")
+            except Exception:pass
+        threading.Timer(.1,later).start()
     def closing():
+        if api._updates.lock.locked() and api._updates.percent:
+            post_notice("Дождись окончания загрузки обновления.")
+            return False
         if c.jobs.locked() or c.watching:
+            if api._updates.restart:
+                api._updates.restart=False
+                post_notice("Заверши задачу перед обновлением.")
+                return False
             c.stop.set()
             if c.cut:c.cut.cancel_event.set()
-            w.evaluate_js('toast("Завершаем задачу. Закрой окно после остановки.")')
+            post_notice("Завершаем задачу. Закрой окно после остановки.")
             return False
     w.events.closing+=closing
     w.events.loaded+=loaded
     try:webview.start(gui='edgechromium',private_mode=True,storage_path=str(c.home/'WebView'))
     finally:
         if tray is not None:tray.Dispose()
+        c.cleanup_stop.set()
         server.shutdown()
         server.server_close()
+        api._updates.finish()
 
 if __name__=='__main__':
+    if sys.argv[1:]==['--apply-update'] and getattr(sys,'frozen',False):
+        updater.apply()
+        sys.exit()
     home=BASE/'JetVideo Data'
     try:
         with exclusive_workspace(home/'next-instance'):launch(Core(home))
     except Exception as exc:
         ctypes.windll.user32.MessageBoxW(None,str(exc),'JetVideo Next',16)
-

@@ -10,3 +10,5 @@ tar.exe -xf $zip -C $temp tools
 if ($LASTEXITCODE) { throw 'Cannot extract runtime' }
 Copy-Item -LiteralPath (Join-Path $temp 'tools') -Destination 'tools' -Recurse
 Copy-Item -Path 'build_tools/PROVENANCE-*.txt' -Destination 'tools/whisper'
+
+Copy-Item -LiteralPath 'loops' -Destination 'tools/balls' -Recurse

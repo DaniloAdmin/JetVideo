@@ -148,7 +148,7 @@ class ProfileStore:
                 raise ProfileError(tr('TikTok «{0}» уже настроен для «{1}»').format(name, p.name))
 
     def create(self, name: str, *, source_id: str | None = None,
-               channel_name: str = '', org_name: str = '', channel_id: str = '', org_id: str = '') -> Profile:
+               channel_name: str = '', org_name: str = '', channel_id: str = '', org_id: str = '', buffer_id: str = 'main') -> Profile:
         name = name.strip()
         if not (1 <= len(name) <= 70):
             raise ProfileError(tr('Название аккаунта должно содержать от 1 до 70 символов'))
@@ -157,6 +157,9 @@ class ProfileStore:
         source = self.get(source_id or self.selected().id)
         cfg = _read(source.root / 'config.json', {})
         cfg = copy.deepcopy(cfg)
+        cfg['buffer_id'] = buffer_id
+        if cfg.pop('cover', None):
+            cfg['thumbnail_offset_ms'] = 1000
         for key, folder in zip(VIDEO_FOLDERS, DEFAULT_FOLDERS):
             cfg[key] = folder
         cfg['target_tiktok_channel'] = channel_name.strip().lstrip('@')
@@ -209,13 +212,15 @@ class ProfileStore:
         self._commit()
 
     def save_channel(self, profile_id: str, *, channel_name: str, channel_id: str,
-                     org_name: str, org_id: str):
+                     org_name: str, org_id: str, buffer_id=None):
         p = self.get(profile_id)
         cfg = _read(p.root / 'config.json', {})
         state = _read(p.root / 'state.json', {'items': {}})
         old_channel = state.get('channel_id') or cfg.get('target_tiktok_channel_id')
         if state.get('items') and old_channel and channel_id.strip() != old_channel:
             raise ProfileError(tr('В профиле есть история другого канала. Создай отдельный профиль.'))
+        if buffer_id is not None:
+            cfg['buffer_id'] = buffer_id
         cfg.update(target_tiktok_channel=channel_name.strip().lstrip('@'),
                    target_tiktok_channel_id=channel_id.strip(),
                    buffer_organization_name=org_name.strip(),

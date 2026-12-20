@@ -9,5 +9,8 @@ if (Test-Path -LiteralPath $trustFile -PathType Leaf) {
     $sslData = @('--add-data', "$trustFile;.")
 }
 & $Python -m PyInstaller @sslData --noconfirm --windowed --onefile --name "JetVideo Next" --distpath . --add-data "source/web;web" --add-data "source/icon.ico;." --icon source/icon.ico --add-data "source/starter_config.json;." --add-data "source/locales;locales" --add-data "source/third_party;third_party" --collect-all spylls --collect-all tzdata --collect-data webview --hidden-import webview.platforms.edgechromium --hidden-import webview.platforms.winforms source\next_app.py
-exit $LASTEXITCODE
-
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (Test-Path -LiteralPath '.\tools\balls\00.mp4') {
+    & $Python build_update.py
+    exit $LASTEXITCODE
+}

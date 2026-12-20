@@ -2,9 +2,21 @@
 
 [English](README.md) · [Українська](README.uk.md) · [Русский](README.ru.md)
 
-Edit episodes into vertical video, generate offline captions and schedule TikTok clips through Buffer and Cloudflare R2.
+Turn episodes into vertical clips with local Whisper captions, built-in loops and account-specific covers. Schedule TikTok posts across Buffer connections and update JetVideo Next directly on Windows.
 
-**[Download Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/JetVideo-Setup.exe)** · [Portable ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/JetVideo-Next-2.0.0-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.0/SHA256SUMS.txt)
+**[Download Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/JetVideo-Setup.exe)** · [Portable ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/JetVideo-Next-2.0.1-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/SHA256SUMS.txt)
+
+## New in 2.0.1
+
+- **In-app updates.** Click the version in the lower right or wait for the startup or 12-hour check. Download the update, save your work, stop WATCH and confirm the restart. The package replaces the app and loops while keeping profiles, models and GPU components.
+- **PC benchmark.** Use the CPU icon for a short test and recommendations. Guided editing estimates processing time and disk space.
+- **15 built-in loops.** Shuffle them across your project in either editor or use your own video.
+- **Per-account covers.** Choose a frame or image and add {part}, {season} and {episode}. Image covers become part of the upload copy. The platform controls the final thumbnail.
+- **Multiple Buffer connections.** Assign each profile a connection and run WATCH across them.
+- **Cloudflare R2.** JetVideo checks the selected bucket against a 10 GB threshold before uploads. On startup and every 30 minutes it removes JetVideo cloud copies after Buffer confirms publication. Unconfirmed and local files are kept.
+- Updated offline help and fixed a freeze when closing during processing.
+
+**Upgrading from 2.0.0?** Save your work, stop WATCH, close JetVideo and back up JetVideo Data. Run Setup once in the same folder or extract the portable ZIP over the previous portable build. The update-x64.zip file is for the built-in updater only.
 
 ## System requirements
 

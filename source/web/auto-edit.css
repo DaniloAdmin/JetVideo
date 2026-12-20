@@ -31,7 +31,7 @@ dialog:has(.flow) #problem:not(:empty),dialog:has(#flowSub) #problem:not(:empty)
 .flowJoin button{font-size:11px;padding:5px 8px}
 .flowNumbers label{width:65px}
 .flowFile small{display:block}
-.flowPreview #flowSample,.flowPreview video{height:calc(100vh - 264px);min-height:220px}
+.flowPreview #flowSample,.flowPreview video{height:calc(100vh - 354px);min-height:220px}
 .flowPreview #flowSample{display:grid;place-items:center;background:#08090d;border-radius:9px}
 .flowResult video{height:calc(100vh - 246px);min-height:225px}
 .flowPath{word-break:break-all}
@@ -49,3 +49,9 @@ dialog:has(.flow) .task,dialog:has(#flowSub) .task{position:sticky;top:0;backgro
  .flowSteps{margin-bottom:10px}
  dialog:has(#flowSub) .monitor{height:25vh}
 }
+
+.pcLine{display:flex;justify-content:space-between;gap:14px;border-bottom:1px solid var(--line);padding:6px 0;font-variant-numeric:tabular-nums}
+.pcLine span{color:var(--dim);flex-shrink:0}.pcLine strong{text-align:right}
+.pcBox{background:var(--soft);padding:10px 12px;border-radius:8px;line-height:1.55}
+.pcBox small{display:block;margin-top:4px;white-space:normal}.pcBox strong,#pcTest.pcActive{color:var(--vio)}
+#pcBody progress{width:100%}#pcBody small{white-space:normal;line-height:1.5}

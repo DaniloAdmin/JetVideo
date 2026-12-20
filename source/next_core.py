@@ -7,6 +7,8 @@ from collections import deque
 from string import Formatter
 from queue import Queue
 import background
+import r2_cleanup
+import covers
 import bot, portfolio, insights, video_splitter, credential_store
 from profiles import ProfileStore, _save
 from media_files import (NUMBERED, SERIES_CODE, SERIES_FILE, commit_new_file, stable_file,
@@ -20,7 +22,7 @@ RES = Path(__file__).resolve().parent
 TOOLS = BASE/'tools'
 FF, PROBE = (str(TOOLS/(v+'.exe')) for v in ('ffmpeg','ffprobe'))
 KEYS = ['BUFFER_API_KEY','R2_ENDPOINT','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_BUCKET_NAME','R2_PUBLIC_BASE_URL']
-CONFIG = ['target_tiktok_channel','buffer_organization_name','timezone','max_queue_posts','watch_interval_minutes','daily_windows','episode_ranges','caption_templates','hashtag_sets']
+CONFIG = ['cover','thumbnail_offset_ms','target_tiktok_channel','buffer_organization_name','timezone','max_queue_posts','watch_interval_minutes','daily_windows','episode_ranges','caption_templates','hashtag_sets']
 MEDIA = bot.VIDEO_EXTS | {'.mkv','.avi','.m4v'}
 def run(args,timeout=15):
     return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW,timeout=timeout,check=True).stdout
@@ -79,6 +81,8 @@ class Core:
         from auto_edit import AutoEdit
         self.auto_edit=AutoEdit(self,FF,PROBE)
         self.report={}
+        self.cleanup_stop = threading.Event()
+        self.cleanup_thread = None
         self.thumb_lock=threading.Semaphore(2)
         bot.set_log_callback(self.log)
         self.log('JetVideo Next запущен')
@@ -110,6 +114,30 @@ class Core:
     def folders(self,p):
         return validate_folders(p.root,bot.load_json(p.root/'config.json',{}))
 
+    def start_cleanup(self):
+        if self.cleanup_thread is not None:
+            return
+
+        def worker():
+            while not self.cleanup_stop.is_set():
+                if (self.root/'.env').is_file():
+                    try:
+                        r2_cleanup.run_automatic(self.root, self.r2_client())
+                    except Exception as exc:
+                        self.log('R2 · проверка недоступна · ' + type(exc).__name__)
+                if self.cleanup_stop.wait(1800):
+                    break
+
+        self.cleanup_thread = threading.Thread(target=worker, daemon=True, name='R2 cleanup')
+        self.cleanup_thread.start()
+
+    def r2_client(self):
+        path = self.root/'.env'
+        values = credential_store.load_env(path) if path.exists() else {}
+        if not all(values.get(k) for k in KEYS[1:]):
+            raise ValueError('Сначала сохрани настройки R2')
+        return bot.R2Client(*(values[k] for k in KEYS[1:]))
+
     def snapshot(self):
         with self.lock:
             profiles=[]
@@ -132,7 +160,7 @@ class Core:
                     scheduled+=int(state=='scheduled')
                     history.append(dict(pid=p.id,part=part,name=row.get('filename',''),state=state,
                         date=row.get('sent_at') or row.get('due_at') or '',caption=row.get('caption',''),post=row.get('buffer_post_id','')))
-                profiles.append(dict(id=p.id,name=p.name,channel=cfg.get('target_tiktok_channel',''),count=len(videos),scheduled=scheduled,limit=cfg.get('max_queue_posts',10)))
+                profiles.append(dict(id=p.id,name=p.name,buffer=cfg.get('buffer_id','main'),channel=cfg.get('target_tiktok_channel',''),count=len(videos),scheduled=scheduled,limit=cfg.get('max_queue_posts',10)))
                 if selected.id==p.id:
                     config={k:cfg.get(k) for k in CONFIG}
                     for n,path in videos:
@@ -142,7 +170,11 @@ class Core:
             reviews=[dict(id=r.id,pid=r.profile_id,name=r.filename,date=r.due_at.isoformat(),caption=r.caption,channel=r.channel) for r in self.review.list()]
             history.sort(key=lambda h:h['date'],reverse=True)
             keys=credential_store.load_env(self.root/'.env') if (self.root/'.env').exists() else {}
-            return dict(profiles=profiles,archived=archived,selected=selected.id,cfg=config,queue=ready,history=history,reviews=reviews,approval=self.review.enabled(),
+            buffers = credential_store.buffer_names(keys)
+            for profile in profiles:
+                profile['bufferName'] = buffers.get(profile['buffer'], 'Подключение недоступно')
+            profiles.sort(key=lambda item: list(buffers).index(item['buffer']) if item['buffer'] in buffers else len(buffers))
+            return dict(buffers=buffers,profiles=profiles,archived=archived,selected=selected.id,cfg=config,queue=ready,history=history,reviews=reviews,approval=self.review.enabled(),
                 keys={k:bool(keys.get(k)) for k in KEYS},library=list(self.library.values()),watch=self.watching,report=self.report.get(selected.id),
                 exports=[self.register(p) for n,p in bot.list_videos(self.out)],autoDraft=self.auto_edit.checkpoint.exists(),resume=(self.home/'cut.json').exists())
     def ingest(self,paths,target,pid):
@@ -251,6 +283,11 @@ class Core:
     def task(self,cmd,d):
         pid=d['pid']
         p=self.store.get(pid)
+        if cmd=='coverPreview':
+            cfg = bot.load_json(p.root/'config.json',{})
+            opts = covers.settings(d['cover'])
+            video = self.paths[d['video']] if d.get('video') else None
+            return covers.preview(p.root, cfg, opts, d.get('number'), video)
         if cmd=='flowSave':
             return self.auto_edit.save(d['state'])
         if cmd=='flowLoad':
@@ -295,6 +332,11 @@ class Core:
                 self.watch_queue=Queue()
             try:
                 group=portfolio.WatchGroup(ids,self.recovery.save,restore=self.recovery.restore if d.get('restore') else None)
+                try:
+                    used = self.r2_client().check_space()
+                    self.log(f'R2 · занято {used / 1e9:.3f} из 10 ГБ')
+                except (ValueError, bot.StorageError) as exc:
+                    self.log('⚠ ' + str(exc))
                 portfolio.watch_profiles(self.root,ids,self.stop,review_requests=self.watch_queue,group=group)
             finally:
                 with self.lock:
@@ -303,7 +345,7 @@ class Core:
                     self.watch_queue=None
             return
         with self.lock:
-            if self.watching and cmd not in ('review','approve','remove','split','speech','srt','burn','trim','analyze','transfer','renderMontage','flowReview'):
+            if self.watching and cmd not in ('r2Usage','r2Preview','r2Clean','review','approve','remove','split','speech','srt','burn','trim','analyze','transfer','renderMontage','flowReview'):
                 raise ValueError('Останови WATCH перед изменением параметров или ручной отправкой')
             if not self.jobs.acquire(False):raise ValueError('Дождись завершения текущей задачи')
             requests=self.watch_queue
@@ -388,19 +430,76 @@ class Core:
                     target=portfolio.ReadyRemoval(pid,path.name,path.parent,portfolio.ready_file_identity(path))
                     if requests is not None:send_request(lambda done:portfolio.RemovalRequest(target,done))
                     else:portfolio.remove_ready_video(self.root,target)
-            elif cmd=='new':
-                self.store.select(self.store.create(d['name'],channel_name=d['channel'],org_name=d['org']).id)
-            elif cmd=='profile':
+            elif cmd in ('r2Preview', 'r2Clean'):
+                preview = cmd == 'r2Preview'
+                selection = None if preview else set(d['ids'])
+                result = r2_cleanup.clean(self.root, self.r2_client(), preview=preview, selection=selection)
+                if not preview:
+                    self.log(r2_cleanup.summary(result))
+                return result
+            elif cmd=='r2Usage':
+                client = self.r2_client()
+                return dict(used=client.usage(), limit=client.limit)
+            elif cmd in ('bufferSave', 'bufferRemove'):
+                path = self.root/'.env'
+                values = credential_store.load_env(path) if path.exists() else {}
+                names = credential_store.buffer_names(values)
+                ident = d.get('id')
+                if ident and ident not in names:
+                    raise ValueError('Подключение не найдено')
+                if cmd == 'bufferRemove':
+                    if not ident or ident == 'main':
+                        raise ValueError('Выбери дополнительное подключение')
+                    if any(bot.load_json(q.root/'config.json', {}).get('buffer_id') == ident for q in self.store.list()):
+                        raise ValueError('Buffer используется в активном или архивном профиле')
+                    del values['JV_BUFFER_NAME_' + ident]
+                    values.pop('JV_BUFFER_KEY_' + ident, None)
+                else:
+                    name = d['name'].strip()
+                    token = d['token'].strip()
+                    if not name or len(name)>60 or any(n.casefold()==name.casefold() for k,n in names.items() if k!=ident):
+                        raise ValueError('Введи уникальное название до 60 символов')
+                    if not token and not ident:
+                        raise ValueError('Введи API-ключ Buffer')
+                    if token and any(credential_store.buffer_key(values,k)==token for k in names if k!=ident):
+                        raise ValueError('Такой ключ уже добавлен')
+                    ident = ident or uuid.uuid4().hex
+                    values['JV_BUFFER_NAME_' + ident] = name
+                    if token:
+                        values['BUFFER_API_KEY' if ident=='main' else 'JV_BUFFER_KEY_'+ident] = token
+                credential_store.write_env(path, values)
+            elif cmd in ('new','profile'):
+                path = self.root/'.env'
+                names = credential_store.buffer_names(credential_store.load_env(path) if path.exists() else {})
+                cfg = bot.load_json(p.root/'config.json',{})
+                connection = d.get('buffer', cfg.get('buffer_id','main'))
+                if connection not in names:
+                    raise ValueError('Выбери доступный Buffer')
+                if cmd=='new':
+                    account = self.store.create(d['name'],channel_name=d['channel'],org_name=d['org'],buffer_id=connection)
+                    self.store.select(account.id)
+                    return
                 if not d['name'].strip():raise ValueError('Введи название')
                 if len(d['name'].strip())>70 or any(q.id!=pid and q.name.casefold()==d['name'].strip().casefold() for q in self.store.list()):raise ValueError('Проверь длину или уникальность названия')
                 cfg=bot.load_json(p.root/'config.json',{})
-                if d['channel']!=cfg.get('target_tiktok_channel','') or d['org']!=cfg.get('buffer_organization_name',''):
-                    self.store.save_channel(pid,channel_name=d['channel'],org_name=d['org'],channel_id='',org_id='')
+                if connection != cfg.get('buffer_id','main') and self.review.list(pid):
+                    raise ValueError('Сначала заверши одобрение роликов этого профиля')
+                if connection != cfg.get('buffer_id','main') or d['channel']!=cfg.get('target_tiktok_channel','') or d['org']!=cfg.get('buffer_organization_name',''):
+                    self.store.save_channel(pid,channel_name=d['channel'],org_name=d['org'],channel_id='',org_id='',buffer_id=connection)
                 self.store.rename(pid,d['name'])
+            elif cmd=='coverSave':
+                opts = covers.settings(d['cover'])
+                cfg = bot.load_json(p.root/'config.json',{})
+                if opts['mode'] != 'frame':
+                    covers.draw(p.root, cfg, opts, (540,960), d.get('number'))
+                cfg.update(cover=opts, thumbnail_offset_ms=opts['offset'])
+                _save(p.root/'config.json',cfg)
             elif cmd=='settings':self.settings(p,d)
             elif cmd=='keys':
                 path=self.root/'.env'
                 values=credential_store.load_env(path) if path.exists() else {}
+                if d.get('BUFFER_API_KEY','').strip() and any(d['BUFFER_API_KEY'].strip()==credential_store.buffer_key(values,k) for k in credential_store.buffer_names(values) if k!='main'):
+                    raise ValueError('Такой ключ уже добавлен')
                 values.update({k:d[k].strip() for k in KEYS if d.get(k,'').strip()})
                 if any(not values.get(k) for k in KEYS):raise ValueError('Заполни все поля')
                 if path.exists() and d.get('R2_ENDPOINT','').strip() and d['R2_ENDPOINT'].strip()!=credential_store.load_env(path).get('R2_ENDPOINT') and not (d.get('R2_ACCESS_KEY_ID') and d.get('R2_SECRET_ACCESS_KEY')):raise ValueError('При смене адреса укажи ключи R2 заново')

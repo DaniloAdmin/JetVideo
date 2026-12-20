@@ -1,5 +1,5 @@
-﻿#define AppName "JetVideo Next"
-#define AppVersion "2.0.0"
+#define AppName "JetVideo Next"
+#define AppVersion "2.0.1"
 #define Publisher "JetPost"
 #define AppSite "https://go.jetvideo.workers.dev/"
 #ifndef ToolsDir
@@ -101,6 +101,7 @@ Source: "SECURITY.md"; DestDir: "{app}"; Components: main; Flags: ignoreversion
 Source: "third_party\*"; DestDir: "{app}\third_party"; Components: main; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "CHANGELOG.md"; DestDir: "{app}\docs"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\ffmpeg.exe"; DestDir: "{app}\tools"; Components: main; Flags: ignoreversion
+Source: "{#ToolsDir}\balls\*.mp4"; DestDir: "{app}\tools\balls"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\ffprobe.exe"; DestDir: "{app}\tools"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\whisper\whisper-cli.exe"; DestDir: "{app}\tools\whisper"; Components: main; Flags: ignoreversion
 Source: "{#ToolsDir}\whisper\*.dll"; DestDir: "{app}\tools\whisper"; Components: main; Flags: ignoreversion

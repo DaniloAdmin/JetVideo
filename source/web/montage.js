@@ -87,6 +87,7 @@ function mxDraw(){
    <div class="row"><strong>Материалы</strong><span class="spacer"></span>${mxBtn('Folder','folder-plus','Добавить папку')+mxBtn('Pick','plus','Добавить файлы','auto','pine')}</div>
    <div class="mxDrop" data-act="mxPick" data-key="auto">${ic('import')} Перетащи видео, луп и фон</div>
    <div id="mxFiles"></div>
+   <button class="pine" data-act="mxBalls" id="mxBalls" title="15 сцен по 12 секунд на всю длину монтажа">${ic('shuffle')} Сгенерировать луп</button>
    ${b('mxPick','replace','Сменить серии','flat','series')}
    </div><div class="mxStack">
    <div class="row mxSub"><strong>Слои</strong><span class="spacer"></span>${mxBtn('Up','arrow-up','На слой выше')+mxBtn('Down','arrow-down','На слой ниже')}</div>
@@ -109,7 +110,13 @@ function mxDraw(){
  $('#mxStyle').onchange=e=>mxAction('mxLayout',e.target.value).catch(err=>{error(err);$('#mxStyle').value=mx.mode})
  mxPanels();mxStage();mxTracks();mxSync(true);icons()
 }
+async function generateBalls(layer){
+ const {media,order}=await api('mxBalls',{previous:layer.ballOrder})
+ const fit=layer.zoom===1.144&&layer.panX===51&&layer.panY===24?{zoom:1,panX:50,panY:50}:{}
+ return {media,options:{...fit,id:media.id,visible:true,offset:0,mute:true,ballOrder:order}}
+}
 function mxPanels(){
+ $('#mxBalls').lastChild.textContent=mx.layers.loop.ballOrder?' Перемешать шарики':' Сгенерировать луп'
  $('#mxFiles').innerHTML=['main','loop','bg','music'].map(r=>{
   const m=mxAsset(r)
   return `<div class="mxFile row" data-act="mxPick" data-key="${r}" title="${esc(m?.name||mxNames[r])}">
@@ -287,6 +294,16 @@ function mxSync(force=false){
  mxClockUpdate()
  for(const el of all('#mxScreen video,#mxScreen audio')){
   const r=el.parentNode.dataset.layer,l=mx.layers[r],m=mxAsset(r)
+  let changed=false
+  if(r==='loop'&&l.ballOrder&&m.ballViews){
+   const pos=Math.floor((Number(l.offset)+mxPos)/m.duration)%l.ballOrder.length
+   const view=m.ballViews[parseInt(l.ballOrder[pos],16)]
+   if(el.dataset.view!==view){
+    el.dataset.view=view
+    el.src='video/'+view
+    changed=true
+   }
+  }
   const t=r==='main'?mxClip().start+mxPos-mxStart(mxIndex):(l.offset+mxPos)%m.duration
   let level=l.volume/100
   if(r==='music'){
@@ -294,7 +311,7 @@ function mxSync(force=false){
    if(l.fadeOut)level*=Math.min(1,(mxTotal()-mxPos)/l.fadeOut)
   }
   el.muted=l.mute;el.volume=Math.min(1,Math.max(0,level))
-  if(force||(!el.seeking&&Math.abs(el.currentTime-t)>.18))el.currentTime=Math.min(t,m.duration-.001)
+  if(force||changed||(!el.seeking&&Math.abs(el.currentTime-t)>.18))el.currentTime=Math.min(t,m.duration-.001)
   if(mxPlaying&&el.paused&&!el.ended)el.play().catch(()=>{})
  }
 }
@@ -367,7 +384,7 @@ function mxDrop(items,role='auto'){
  mxMark()
  if(role==='auto'){
   const loop=videos.find(v=>/физические игры|ring escape|(?:^|[\s_-])(луп|loop)(?:[\s_.-]|$)/i.test(v.name))
-  if(loop){mx.layers.loop.visible=true;videos.splice(videos.indexOf(loop),1);mx.layers.loop.id=loop.id;mx.layers.loop.offset=0}
+  if(loop){delete mx.layers.loop.ballOrder;mx.layers.loop.visible=true;videos.splice(videos.indexOf(loop),1);mx.layers.loop.id=loop.id;mx.layers.loop.offset=0}
   for(const [k,t] of [['bg','image'],['music','audio']]){
    const file=items.find(v=>v.kind===t)
    if(file)Object.assign(mx.layers[k],{id:file.id,visible:true})
@@ -385,6 +402,7 @@ function mxDrop(items,role='auto'){
   const c=mxClip()
   Object.assign(c,{id:items[0].id,group:crypto.randomUUID(),start:0,end:items[0].duration});mxPos=mxStart(mxIndex)
  }else{
+  if(role==='loop')delete mx.layers.loop.ballOrder
   mxRole=role;Object.assign(mx.layers[role],{id:items[0].id,visible:true,offset:0})
  }
  mxDraw();mxDirty()
@@ -416,6 +434,14 @@ async function mxAction(a,k){
  const c=mxClip(),r=mxRole,l=mx.layers[r],i=mx.order.indexOf(r)
  const go=n=>mxSeek(mxStart(Math.max(0,Math.min(n,mx.clips.length-1))))
  switch(a){
+ case 'mxBalls':{
+  const project=mx
+  const {media,options}=await generateBalls(mx.layers.loop)
+  if(project!==mx||page!=='montage')return
+  mxMark();mxMedia.set(media.id,media);Object.assign(mx.layers.loop,options);mxRole='loop'
+  toast('Шарики · 15 сцен по 12 секунд на всю длину видео')
+  break
+ }
  case 'mxPick':case 'mxFolder':return mxDrop(await api(a==='mxFolder'?'folderMontage':'pickMontage'),k||'auto')
  case 'mxPrev':return go(mxIndex-1)
  case 'mxNext':return go(mxIndex+1)
@@ -442,6 +468,7 @@ async function mxAction(a,k){
    mxMark();mx.mode=k
    for(const role of ['main','loop','title','label','bg']){
     const preset=mxTemplate(k).layers[role]
+    if(role==='loop'&&mx.layers.loop.ballOrder)Object.assign(preset,{zoom:1,panX:50,panY:50})
     for(const prop of ['x','y','w','h','zoom','panX','panY'])mx.layers[role][prop]=preset[prop]
    }
   }
@@ -469,7 +496,7 @@ async function mxAction(a,k){
  }
  case 'mxRemove':
   if(r==='main'&&c){mxMark();mxPos=mxStart(mxIndex);mx.clips.splice(mxIndex,1)}
-  else if(l.id){mxMark();delete l.id;l.offset=0}
+  else if(l.id){mxMark();delete l.id;delete l.ballOrder;l.offset=0}
   else if(['title','label'].includes(r)){mxMark();l.visible=false}
   else return
   break

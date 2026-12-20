@@ -21,6 +21,9 @@ def smoke(report):
 if __name__ == '__main__':
     if len(sys.argv)==3 and sys.argv[1]=='--smoke-test':
         smoke(Path(sys.argv[2]))
+    elif sys.argv[1:]==['--apply-update'] and getattr(sys,'frozen',False):
+        import updater
+        updater.apply()
     else:
         home = BASE/'JetVideo Data'
         with exclusive_workspace(home/'next-instance'):

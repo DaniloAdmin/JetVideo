@@ -7,7 +7,7 @@ from pathlib import Path
 from unicodedata import category
 from urllib.parse import urlsplit
 
-from bot import BotError, BufferClient, R2Client, iso_utc, load_json, save_json
+from bot import StorageError, BotError, BufferClient, R2Client, iso_utc, load_json, save_json
 from credential_store import CredentialError, load_env
 from i18n import tr
 from media_files import VIDEO_EXTS, fingerprint, stable_file, video_id
@@ -64,7 +64,7 @@ class BufferPublishError(RuntimeError):
         self.post_id = post_id
 
 
-def _credentials(path):
+def _credentials(path, buffer_id='main'):
     try:
         if not Path(path).is_file():
             raise FileNotFoundError()
@@ -73,7 +73,8 @@ def _credentials(path):
         raise BufferPublishError(str(exc), code='credentials') from None
     except (OSError, UnicodeError):
         raise BufferPublishError('Файл настроек Buffer недоступен.', code='credentials') from None
-    key = (values.get('BUFFER_API_KEY') or '').strip()
+    from credential_store import buffer_key
+    key = buffer_key(values, buffer_id)
     if not key:
         raise BufferPublishError('В рабочем .env нет ключа Buffer.', code='credentials')
     return key, values
@@ -97,8 +98,8 @@ def _account_from_channel(record, org_id, org_name):
     return BufferAccount(org_id, org_name, identity[1], username, _name(record.get('displayName')), identity[2])
 
 
-def list_buffer_accounts(credentials_path: Path) -> tuple[BufferAccount, ...]:
-    key, _ = _credentials(credentials_path)
+def list_buffer_accounts(credentials_path: Path, buffer_id='main') -> tuple[BufferAccount, ...]:
+    key, _ = _credentials(credentials_path, buffer_id)
     client = BufferClient(key)
     accounts = {}
     try:
@@ -244,7 +245,7 @@ def _validate_due_at(due_at):
     return due_at
 
 
-def _under_lock(client, account, path, title, thumbnail_ms, storage, journal, on_progress, due_at, scheduling_type):
+def _under_lock(client, account, path, title, thumbnail_ms, storage, journal, on_progress, due_at, scheduling_type, cover_profile=None):
     marker_id = sha256(f'{account.channel_id}\0{account.service_id}\0{fingerprint(path)}'.encode()).hexdigest()
     marker = journal / f'{marker_id}.json'
     _existing_intent(marker)
@@ -256,7 +257,14 @@ def _under_lock(client, account, path, title, thumbnail_ms, storage, journal, on
         if on_progress:
             on_progress('uploading')
         try:
-            url, object_key = storage.upload(path, video_id(path))
+            if cover_profile:
+                from covers import prepared
+                with prepared(*cover_profile, path, thumbnail_ms) as (upload_path, thumbnail_ms):
+                    url, object_key = storage.upload(upload_path, video_id(path))
+            else:
+                url, object_key = storage.upload(path, video_id(path))
+        except StorageError as exc:
+            raise BufferPublishError(str(exc), code='upload') from None
         except (BotError, OSError, ValueError):
             raise BufferPublishError('Не удалось загрузить видео в Cloudflare R2.', code='upload') from None
         if not _is_https(url):
@@ -270,7 +278,8 @@ def _under_lock(client, account, path, title, thumbnail_ms, storage, journal, on
             due_at = now + timedelta(minutes=3)
         if on_progress:
             on_progress('submitting')
-        intent = {'stage': 'pending', 'channel_id': account.channel_id, 'due_at': iso_utc(due_at),
+        intent = {'stage': 'pending', 'channel_id': account.channel_id,
+                  'r2_key': object_key, 'r2_url': url, 'created_at': iso_utc(now), 'due_at': iso_utc(due_at),
                   'scheduling_type': scheduling_type}
         save_json(marker, intent)
         entered_buffer = True
@@ -288,7 +297,7 @@ def _under_lock(client, account, path, title, thumbnail_ms, storage, journal, on
             raise BufferPublishError('Buffer не подтвердил отправку. Проверь очередь и историю перед повтором.',
                                      code='outcome_unknown', outcome_unknown=True) from None
         try:
-            save_json(marker, {**intent, 'stage': 'accepted', 'post_id': result.post_id})
+            save_json(marker, {**intent, 'stage': 'accepted', 'post_id': result.post_id, 'buffer_post_id': result.post_id})
         except OSError:
             pass
         return result
@@ -298,7 +307,7 @@ def _under_lock(client, account, path, title, thumbnail_ms, storage, journal, on
 
 
 def publish_buffer_video(credentials_path: Path, account: BufferAccount, path: Path, *, title: str,
-                         thumbnail_ms: int | None, confirmed: bool, on_progress=None,
+                         thumbnail_ms: int | None, confirmed: bool, on_progress=None, buffer_id='main', cover_profile=None,
                          due_at: datetime | None = None, scheduling_type: str = 'automatic') -> BufferPublishResult:
     if confirmed is not True:
         raise BufferPublishError('Подтверди отправку видео на выбранный аккаунт.', code='confirmation')
@@ -313,7 +322,7 @@ def publish_buffer_video(credentials_path: Path, account: BufferAccount, path: P
     if scheduling_type not in ('automatic', 'notification'):
         raise BufferPublishError('Выбери способ публикации в Buffer.', code='scheduling_type')
     due_at = _validate_due_at(due_at)
-    key, credentials = _credentials(credentials_path)
+    key, credentials = _credentials(credentials_path, buffer_id)
     settings = [(credentials.get(name) or '').strip() for name in R2_KEYS]
     if not all(settings) or not _is_https(settings[0]) or not _is_https(settings[-1]):
         raise BufferPublishError('Проверь настройки Cloudflare R2 в рабочем .env.', code='r2_settings')
@@ -321,8 +330,9 @@ def publish_buffer_video(credentials_path: Path, account: BufferAccount, path: P
     try:
         with stable_file(path, age_seconds=0), exclusive_workspace(journal):
             storage = R2Client(*settings, namespace=f'tiktok-preview-{account.channel_id}')
+            storage.cleanup_root = Path(credentials_path).parent
             return _under_lock(BufferClient(key), account, path, title, thumbnail_ms, storage, journal,
-                               on_progress, due_at, scheduling_type)
+                               on_progress, due_at, scheduling_type, cover_profile)
     except WorkspaceBusy:
         raise BufferPublishError('Другая публикация из предпросмотра ещё обрабатывается.', code='busy') from None
     except (OSError, ValueError):

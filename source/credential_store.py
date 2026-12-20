@@ -109,6 +109,21 @@ def load_env(path: Path) -> dict[str, str]:
     return _read_env_values(_read_env_file(path))
 
 
+def buffer_names(values):
+    names = {'main': 'Основной Buffer'}
+    for key, name in values.items():
+        if key.startswith('JV_BUFFER_NAME_'):
+            names[key.removeprefix('JV_BUFFER_NAME_')] = name
+    return names
+
+
+def buffer_key(values, connection='main'):
+    if connection not in buffer_names(values):
+        raise CredentialError('Подключение Buffer отсутствует. Проверь параметры аккаунта.')
+    key = 'BUFFER_API_KEY' if connection == 'main' else 'JV_BUFFER_KEY_' + connection
+    return values.get(key, '').strip()
+
+
 def write_env(path: Path, values: dict[str, str]) -> None:
     lines = []
     for key, value in values.items():

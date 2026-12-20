@@ -61,7 +61,9 @@ async function featureAction(a,k){
  switch(a){
  case 'fxLink':return api('links',{name:k})
  case 'fxBind':{
-  const accounts=await job('targets',{})
+  const buffer=val('profileBuffer')
+  const accounts=await job('targets',{buffer})
+  if(buffer!==val('profileBuffer'))return
   if(!accounts.length)throw Error('В Buffer не найдено каналов TikTok')
   $('#targetList').innerHTML=choose('Организация и канал','selectTarget',[['','Выбери канал'],...accounts.map((r,n)=>[n,r.organization_name+' · '+(r.username||r.display_name)])])
   $('#selectTarget').onchange=()=>{
@@ -215,8 +217,8 @@ async function subtitlePanel(guided=false){
  <details class="card pad" ${innerHeight>700?"open":""}><summary>Оформление</summary><div class="three">
  ${choose('Шрифт','font',tools.fonts,style.font)+[['Размер, %','size'],['Ширина, %','width'],['Центр X, %','x'],['Центр Y, %','y'],['Обводка','outline'],['Текст','color'],['Акцент','accent']].map(([label,key])=>field(label,key,style[key],['color','accent'].includes(key)?'color':'number')).join('')}</div>
  <div class="actions">${check('background','Подложка',style.background)+check('highlight','Подсветка слов',style.highlight)}</div></details>
- <div class="actions">${b('fxSrt','file-down','Сохранить SRT')+check('nvenc',tools.nvenc?'NVENC':'NVENC · нужен Setup',tools.nvenc,!tools.nvenc)+b('fxBurn','film',guided?'Наложить субтитры':'Создать видео','primary')}</div>`,
- `<div class="three">${choose('Whisper','model',tools.models)+choose('Язык','language',[['auto','Авто'],['ru','Русский'],['uk','Украинский']])+choose('Устройство','device',[['auto','Авто'],['cpu','CPU'],...(tools.cuda?[['cuda','CUDA']]:[])])}</div>
+ <div class="actions">${b('fxSrt','file-down','Сохранить SRT')+check('nvenc',tools.nvenc?'NVENC':'NVENC · нужен Setup',tools.nvenc&&pcChoice.nvenc!==false,!tools.nvenc)+b('fxBurn','film',guided?'Наложить субтитры':'Создать видео','primary')}</div>`,
+ `<div class="three">${choose('Whisper','model',tools.models,pcChoice.model)+choose('Язык','language',[['auto','Авто'],['ru','Русский'],['uk','Украинский']])+choose('Устройство','device',[['auto','Авто'],['cpu','CPU'],...(tools.cuda?[['cuda','CUDA']]:[])],pcChoice.device)}</div>
  <div class="actions">${b('fxSpeech','audio-lines','Распознать речь','primary')+b('fxImport','file-up','Открыть SRT')}</div>
  <div class="bar"><h3 id="cueCount"></h3>${b('fxSpell','spell-check','Проверить текст','flat')}</div><div id="fixes"></div><small>Начало и конец в секундах</small><div id="cueList"></div>`)
  if(guided)flowSubtitleControls()
@@ -423,7 +425,7 @@ async function publishAction(a){
   const targets=await job('targets',{})
   if(!targets.length)throw Error('В Buffer не найдено каналов TikTok')
   creator=null
-  box.innerHTML=choose('Канал TikTok','channel',[['','Выбери канал'],...targets.map(t=>[t.channel_id,t.organization_name+' · '+(t.username||t.display_name)])])+choose('Публикация','method',[['automatic','Автоматически'],['notification','По уведомлению']])+field('Дата и время · оставь пустым для отправки сейчас','publishTime','','datetime-local')+send
+  box.innerHTML=choose('Канал TikTok','channel',[['','Выбери канал'],...targets.map(t=>[t.channel_id,t.organization_name+' · '+(t.username||t.display_name)])])+choose('Публикация','method',[['automatic','Автоматически'],['notification','По уведомлению']])+field('Дата и время · оставь пустым для отправки сейчас','publishTime','','datetime-local')+check('useProfileCover','Использовать обложку аккаунта, если настроена',true)+send
  }else if(a==='fxSignIn'){
   const t=await job('signIn',{});creator=t
   const levels={PUBLIC_TO_EVERYONE:'Все',SELF_ONLY:'Только я',MUTUAL_FOLLOW_FRIENDS:'Друзья',FOLLOWER_OF_CREATOR:'Подписчики'}
@@ -446,7 +448,7 @@ async function publishAction(a){
   }else{
    if(!val('channel'))throw Error('Выбери канал')
    who=$('#channel').selectedOptions[0].textContent
-   Object.assign(payload,{target:'buffer',channel:val('channel'),type:val('method'),when:val('publishTime')?new Date(val('publishTime')).toISOString():''})
+   Object.assign(payload,{target:'buffer',useCover:on('useProfileCover'),channel:val('channel'),type:val('method'),when:val('publishTime')?new Date(val('publishTime')).toISOString():''})
   }
   if(!confirm('Отправить '+postFile.name+' → '+who+' · '+(payload.when?new Date(payload.when).toLocaleString():'сейчас')+'?'))return
   const result=await job('publish',payload)
@@ -492,7 +494,7 @@ async function drawLogs(){
   const list=lines.filter(l=>l.profile===p.name)
   const [count,limit]=items.find(l=>l.profile===p.name&&l.queue)?.queue||[p.scheduled,p.limit]
   return `<section class="lane card pad"><div class="bar"><h2 class="clip">${esc(p.name)}</h2>${S.watch.includes(p.id)?'<small class="good">WATCH</small>':''}</div>
-  <p>${esc(p.channel||'Без канала')}</p><br><div class="bar"><small>Очередь</small>${count}/${limit}</div><progress style="width:100%" value="${count}" max="${limit}"></progress>
+  <p>${esc(p.bufferName)} · ${esc(p.channel||'Без канала')}</p><br><div class="bar"><small>Очередь</small>${count}/${limit}</div><progress style="width:100%" value="${count}" max="${limit}"></progress>
   <h3>На одобрении · ${pending.length}</h3>${pending.map(r=>`<button class="pending" data-act="fxReview" data-key="${esc(r.id)}"><span class="clip">${esc(r.name)}<small>${date(r.date)}</small></span>${ic('chevron-right')}</button>`).join('')}
   ${posts.length?'<h3>Последние публикации</h3>'+posts.map(r=>`<p class="clip">${esc(r.name)} · ${date(r.date)}</p>`).join(''):''}
   <h3>События</h3>${entries(list)}</section>`

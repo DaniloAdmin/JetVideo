@@ -16,6 +16,22 @@ PRIVATE = {'.env', 'config.json', 'state.json', 'profiles.json', 'preferences.js
 SKIP = {'.git', '.venv', 'venv', '__pycache__', '.pytest_cache', 'build', 'dist',
         'release', 'verification', 'third_party'}
 DOC_IMAGE_SHA256 = {
+    # Built-in abstract animations only, pinned by path and content.
+    'loops/00.mp4': 'ecc721c6a69e18c807cf5bf1d05a9d976ae88cfc1a468bc4e9702af7e98359eb',
+    'loops/01.mp4': 'ea2982504a59e52370fd1da56a213b617688a873cc08be19ea3042528f8afb27',
+    'loops/02.mp4': 'e2f956cc4bb6e16fcd57d0784ddd7e5c41dbbab72ab7c31e07c45f1db0abdfeb',
+    'loops/03.mp4': '8c97306898705b4bdf78528b089db24a412d03568b283d81a073663549e74a82',
+    'loops/04.mp4': '5d2c1762de615d4695380392b07e2184781ccd8b90050097b388ef68863976f7',
+    'loops/05.mp4': '236013227bcd00dbe31b03ef4db1109110e0131646230d60a1e9a406841f9fc3',
+    'loops/06.mp4': '11960c73de625c565fbfb1d8774528c5716ec78bd9d52dd37886ff619675e31e',
+    'loops/07.mp4': '67c20e2a16d2e7f40002b0a486f6c0b1d4690877f53c40eb1aa991d099fb21d8',
+    'loops/08.mp4': '1b321d3f2c25cd0fb2fbdfabb712726de681251f8c868e4b39d6f8a35e52e9e7',
+    'loops/09.mp4': '5b39af56a346f8892def794aa5decb6183a5b3a790d2889a71871111f4a669d0',
+    'loops/10.mp4': '25f3e0f21eb001c7cccf449f5cd4ef9d8aa7789f75d72d31dc4c16ab43cdc5ff',
+    'loops/11.mp4': 'f64327ed216f4c93bf9ed852f3cde8f46ee91f11911448e42043c0f08cdeebfe',
+    'loops/12.mp4': '8fec4e57dde2cf2f8f5624a4b4d6a2f5b3858375dff207a4af03b8169b0ce88a',
+    'loops/13.mp4': '768296e6a9184968022dfe520752aa1ac85cb6db8076c0c76ee67d278d7c775e',
+    'loops/14.mp4': 'ecc3d4923359d9326e5b888ef0e0d6d5c06de68fcaba01aa2cf771243c6e67f2',
     'launch_splash.png': '55778fec001860d3f2ccbd52bd50ad6e845c3dc3b546481faa4e99cb924180a1',
     'build_hooks/launch_motion.png': 'c3fdbc2dc47d925a357347ea72f779ebaf95cd2b50359f221a07cac1e1ccff81',
     'docs/buffer-images/01-open-settings.png': '186077eed19acf700e253e82cbd0891848fb1871aec2158dec7cc1855dc853c3',

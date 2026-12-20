@@ -300,7 +300,38 @@ class BufferClient:
             raise BotError(tr('Buffer не подтвердил результат createPost.'))
         return result["post"]
 
+class StorageError(BotError):
+    pass
+
+
 class R2Client:
+    cleanup_root = None
+    limit = 10_000_000_000
+    upload_lock = threading.Lock()
+
+    def usage(self):
+        try:
+            pages = self.s3.get_paginator('list_objects_v2').paginate(Bucket=self.bucket)
+            return sum(obj['Size'] for page in pages for obj in page.get('Contents', []))
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise StorageError('R2: не удалось проверить объём. Проверь сеть и права ListObjects для бакета.') from exc
+
+    def check_space(self, size=0):
+        used = self.usage()
+        if size and used + size > self.limit and self.cleanup_root is not None:
+            from r2_cleanup import run_automatic
+            run_automatic(self.cleanup_root, self)
+            used = self.usage()
+        info = f'R2 · {used / 1e9:.3f} из 10 ГБ'
+        if used >= self.limit:
+            raise StorageError(info + ' · Достигнут порог. Освободи место в бакете.')
+        if used + size > self.limit:
+            raise StorageError(info + f' · Для видео нужно {size / 1e6:.1f} МБ. Загрузка остановлена.')
+        if used + size >= self.limit * 0.9:
+            log('⚠ ' + info + ' · Осталось мало места')
+        return used
+
+
     def __init__(
         self,
         endpoint: str,
@@ -338,6 +369,11 @@ class R2Client:
         return f"{self.public_base_url}/{quote(key, safe='/')}"
 
     def upload(self, path: Path, part: int) -> tuple[str, str]:
+        with self.upload_lock:
+            self.check_space(path.stat().st_size)
+            return self._upload(path, part)
+
+    def _upload(self, path: Path, part: int):
         ext = path.suffix.lower() or ".mp4"
         key = f"multibott/{self.namespace}/jojo_part_{part}_{uuid.uuid4().hex[:12]}{ext}"
         size = path.stat().st_size
@@ -454,8 +490,9 @@ class Bot:
         for d in (self.ready, self.scheduled, self.posted):
             d.mkdir(parents=True, exist_ok=True)
 
+        from credential_store import buffer_key
         vals = {
-            "BUFFER_API_KEY": (credentials.get("BUFFER_API_KEY") or "").strip(),
+            "BUFFER_API_KEY": buffer_key(credentials, self.config.get('buffer_id', 'main')),
             "R2_ENDPOINT": (credentials.get("R2_ENDPOINT") or "").strip(),
             "R2_ACCESS_KEY_ID": (credentials.get("R2_ACCESS_KEY_ID") or "").strip(),
             "R2_SECRET_ACCESS_KEY": (credentials.get("R2_SECRET_ACCESS_KEY") or "").strip(),
@@ -477,6 +514,7 @@ class Bot:
             vals["R2_PUBLIC_BASE_URL"],
             namespace=self.profile_id,
         )
+        self.r2.cleanup_root = credentials_path.parent
         self.org = None
         self.channel = None
 
@@ -800,6 +838,7 @@ class Bot:
 
     def check(self):
         self.resolve()
+        log(f'R2 · {self.r2.check_space() / 1e9:.3f} из 10 ГБ')
         self.r2.check_access()
         posts = self.all_posts()
         n = sum(1 for p in posts if p.get("status") in {"scheduled", "sending"})
@@ -868,12 +907,18 @@ class Bot:
         return previous
 
     def _send_video(self, part, video, digest, previous, due, caption, *, automatic=False):
+        from covers import prepared
+        offset = int(self.config.get('thumbnail_offset_ms', 1000))
         if previous.get('status') == 'uploaded':
             url, r2_key = previous['r2_url'], previous['r2_key']
+            offset = previous.get('thumbnail_offset_ms', offset)
         else:
-            url, r2_key = self.r2.upload(video, part)
+            if self.config.get('cover', {}).get('mode') in ('static', 'dynamic'):
+                log(f'Подготовка обложки · {video.name}')
+            with prepared(self.root, self.config, video, offset) as (upload_path, offset):
+                url, r2_key = self.r2.upload(upload_path, part)
         item = {'filename': video.name, 'source_filename': video.name, 'due_at': iso_utc(due),
-                'ready_pending': True,
+                'ready_pending': True, 'thumbnail_offset_ms': offset,
                 'r2_key': r2_key, 'r2_url': url, 'status': 'uploaded',
                 'caption': caption, 'sha256': digest, 'channel_id': self.channel['id'],
                 'created_at': datetime.now(timezone.utc).isoformat()}
@@ -896,7 +941,7 @@ class Bot:
             raise BotError(tr('Выбранное время публикации уже прошло. Укажи будущее время.'))
         item['status'] = 'submitting'
         save_json(self.state_path, self.state)
-        thumb = int(self.config.get('thumbnail_offset_ms', 1000))
+        thumb = int(item.get('thumbnail_offset_ms', self.config.get('thumbnail_offset_ms', 1000)))
         try:
             post = self.buffer.create_video_post(self.channel['id'], caption, item['r2_url'], due, thumb)
             if not post.get('id') or not post.get('status'):

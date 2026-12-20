@@ -1,5 +1,6 @@
 """Local, non-destructive portrait montage. All positions are output pixels."""
 import hashlib
+import random
 import json
 import math
 import re
@@ -72,6 +73,30 @@ def label_image(layer, clip, folder):
     return file
 
 
+# First nine scenes are distinct games. The last six use different starting
+# conditions for rings, pegs, bricks, ramps, waves and tiles respectively.
+BALL_MODES = tuple(range(9)) + (0,2,4,6,7,8)
+BALL_SECONDS = 12
+
+def ball_order(previous=None):
+    rng=random.SystemRandom()
+    order=[]
+    # Store a full day's timeline, independent of clip boundaries and preview length.
+    for cycle in range(480):
+        while True:
+            group=rng.sample(range(len(BALL_MODES)),len(BALL_MODES))
+            if not order and previous is not None and BALL_MODES[group[0]]==BALL_MODES[previous]:
+                continue
+            if order and BALL_MODES[group[0]]==BALL_MODES[order[-1]]:
+                continue
+            if cycle==479 and BALL_MODES[group[-1]]==BALL_MODES[order[0]]:
+                continue
+            if all(BALL_MODES[a]!=BALL_MODES[b] for a,b in zip(group,group[1:])):
+                break
+        order.extend(group)
+    return ''.join(format(idx,'x') for idx in order)
+
+
 class Montage:
     def __init__(self,core,ff,probe):
         self.c,self.ff,self.probe = core,ff,probe
@@ -98,6 +123,28 @@ class Montage:
             except (OSError,sp.SubprocessError):
                 pass
         return self._gpu
+
+    def ball_files(self):
+        folder=Path(self.ff).resolve().parent/'balls'
+        return [folder/f'{i:02d}.mp4' for i in range(len(BALL_MODES))]
+
+    def ball_input(self,item,order,start,duration):
+        if not item.get('ballViews') or not isinstance(order,str) or not re.fullmatch('[0-9a-e]{7200}',order):
+            raise ValueError('Сгенерируй луп заново')
+        paths=self.ball_files()
+        first,offset=divmod(start,BALL_SECONDS)
+        lines=['ffconcat version 1.0']
+        for j in range(math.ceil((offset+duration)/BALL_SECONDS)):
+            idx=int(order[(int(first)+j)%len(order)],16)
+            path=paths[idx]
+            if not path.is_file() or self.c.register(path)['id']!=item['ballViews'][idx]:
+                raise ValueError('Изменились встроенные видео. Открой проект заново.')
+            escaped=path.as_posix().replace("'", "'\\''")
+            lines.extend([f"file '{escaped}'",f'duration {BALL_SECONDS}'])
+        # Only packaged file paths enter the concat list, never paths from a project.
+        manifest=self.cache/'balls.ffconcat'
+        manifest.write_text('\n'.join(lines)+'\n','utf8')
+        return manifest,offset
 
     def inspect(self, path):
         p = Path(path).resolve()
@@ -132,6 +179,9 @@ class Montage:
                 m.update(width=w,height=h,codec=s['codec_name'])
                 if proxy.exists():
                     m['view']=self.c.register(proxy)['id']
+        files=self.ball_files()
+        if p==files[0] and all(x.is_file() for x in files):
+            m.update(ballViews=[self.c.register(x)['id'] for x in files],name='Шарики · 15 сцен')
         self.info[k]=m
         return m
 
@@ -192,6 +242,13 @@ class Montage:
         return dict(project=data['project'],items=items,missing=missing)
 
     def simple(self,cmd,d):
+        if cmd=='mxBalls':
+            files=self.ball_files()
+            if not all(path.is_file() for path in files):
+                raise ValueError('Нет полного набора видео в tools/balls. Восстанови файлы программы.')
+            last=d.get('previous','')
+            previous=int(last[0],16) if isinstance(last,str) and re.match('[0-9a-e]',last) else None
+            return dict(media=self.inspect(files[0]),order=ball_order(previous))
         if cmd=='mxLoad':
             return self.load(d.get('slot'))
         if cmd=='mxSave':
@@ -229,7 +286,10 @@ class Montage:
                 path = self.c.paths[item['view'] if image else k]
                 if not image:
                     offset = clip['start'] if role=='main' else (start+float(layer.get('offset',0)))%item['duration']
-                    if role!='main':
+                    if role=='loop' and layer.get('ballOrder'):
+                        path,offset=self.ball_input(item,layer['ballOrder'],start+float(layer.get('offset',0)),duration)
+                        args += ['-f','concat','-safe','0']
+                    elif role!='main':
                         args += ['-stream_loop','-1']
                     args += ['-ss',f'{offset:.8f}','-t',f'{duration:.8f}','-threads','3']
             args += ['-i',str(path)]

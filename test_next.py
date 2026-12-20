@@ -9,7 +9,10 @@ from app_info import resolve_subtitle_nvenc_ffmpeg
 
 def test_new_help():
     for term, topic in [('автомонтаж','auto-edit'),('стык','joins-next'),('NVENC','gpu-next'),
-                        ('новый выпуск','new-series'),('установка','install-next')]:
+                        ('новый выпуск','new-series'),('установка','install-next'),
+                        ('обновление','updates-next'),('обложка','covers'),
+                        ('очистка R2','r2-clean'),('добавить Buffer','multi-next'),
+                        ('производительность','pc-next')]:
         assert guide(term)[0][0]==topic
 
 

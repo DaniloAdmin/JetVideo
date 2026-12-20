@@ -44,7 +44,7 @@ function nav(){
  side.className=fold?'fold':''
  const a=current()
  side.innerHTML=`<button class="group" data-act="profiles" title="Выбрать аккаунт"><div class="avatar">${esc(a.name[0])}</div><span class="clip"><b>${esc(a.name)}</b><small>${a.channel?'@'+esc(a.channel):'Выбрать канал'}</small></span>${ic('chevrons-up-down')}</button>`+
- Object.entries(pages).map(([key,[icon,title]],i)=>([0,3,6].includes(i)?`<small>${({0:'Обзор',3:'Автоматизация',6:'Управление'})[i]}</small>`:'')+`<button data-go="${key}" title="${title}" class="${page===key?'on':'flat'}">${ic(icon)}<span>${title}</span></button>`).join('')+
+ Object.entries(pages).map(([key,[icon,title]],i)=>([0,3,7].includes(i)?`<small>${({0:'Обзор',3:'Автоматизация',7:'Управление'})[i]}</small>`:'')+`<button data-go="${key}" title="${title}" class="${page===key?'on':'flat'}">${ic(icon)}<span>${title}</span></button>`).join('')+
  `<div class="spacer"></div>${b('fold',fold?'panel-left-open':'panel-left-close',fold?'':'Свернуть панель','flat')}`
  $('#montageTab').className=page==='montage'?'on':''
  $('#edit').className=page==='editor'?'on':''
@@ -61,12 +61,13 @@ function render(p){
  main.scrollTop=0
  if(page==='montage'){main.className='montage';openMontage().catch(error);return}
  if(page==='editor'){editor();icons();return}
- const parts={home,accounts,history:archivePage,calendar,logs,stats,captions,episodes,connections,sync}
+ const parts={home,covers:coversPage,accounts,history:archivePage,calendar,logs,stats,captions,episodes,connections,sync}
  main.innerHTML=parts[p]()
  icons()
  if(p==='logs')drawLogs().catch(error)
  if(p==='calendar') bindCalendar()
  if(p==='captions') previewText()
+ if(p==='covers') bindCovers()
 }
 function heading(sub,actions=''){
  return `<div class="bar"><div><h1>${pages[page][1]}</h1><p>${esc(sub)}</p></div><div class="actions">${actions}</div></div>`
@@ -93,12 +94,17 @@ function home(){
 }
 function accounts(){
  return heading('У каждого аккаунта своя папка, подписи и расписание',b('fxArchived','archive','Архив')+b('new','plus','Новый аккаунт','primary'))+
- `<div class="two">${S.profiles.map(p=>`<section class="card pad stack"><div class="row"><h2 class="clip">${esc(p.name)}</h2>${p.id===S.selected?'<small class="good">Выбран</small>':b('select','user','Выбрать','',p.id)}</div><p>${p.channel?'@'+esc(p.channel):'TikTok не подключён'}</p><div class="bar"><small>Ожидают · ${p.count}</small><small>Запланировано · ${p.scheduled} / ${p.limit}</small></div>${p.id===S.selected?b('profile','settings-2','Настроить профиль')+b('fxPaths','folder','Папки')+b('fxArchive','archive','В архив','flat',p.id):''}</section>`).join('')}</div>`
+ `<div class="two">${S.profiles.map(p=>`<section class="card pad stack"><div class="row"><h2 class="clip">${esc(p.name)}</h2>${p.id===S.selected?'<small class="good">Выбран</small>':b('select','user','Выбрать','',p.id)}</div><small>${esc(p.bufferName)}</small><p>${p.channel?'@'+esc(p.channel):'TikTok не подключён'}</p><div class="bar"><small>Ожидают · ${p.count}</small><small>Запланировано · ${p.scheduled} / ${p.limit}</small></div>${p.id===S.selected?b('profile','settings-2','Настроить профиль')+b('fxPaths','folder','Папки')+b('fxArchive','archive','В архив','flat',p.id):''}</section>`).join('')}</div>`
 }
 function profile(add){
  const c=S.cfg
- modal(add?'Новый аккаунт':'Параметры аккаунта',field('Название','name',add?'':current().name)+field('Канал TikTok в Buffer','channel',add?'':c.target_tiktok_channel)+field('Организация Buffer','org',add?'':c.buffer_organization_name)+
+ modal(add?'Новый аккаунт':'Параметры аккаунта',field('Название','name',add?'':current().name)+choose('Подключение Buffer','profileBuffer',Object.entries(S.buffers),current().buffer)+field('Канал TikTok в Buffer','channel',add?'':c.target_tiktok_channel)+field('Организация Buffer','org',add?'':c.buffer_organization_name)+
  b('fxBind','layers','Подставить канал из Buffer')+'<div id="targetList"></div><p>Укажи название канала и организации точно как в Buffer. Ключи настраиваются в разделе «Подключения».</p>'+b(add?'create':'update','check','Сохранить','primary'))
+ $('#profileBuffer').onchange=()=>{
+  $('#channel').value=''
+  $('#org').value=''
+  $('#targetList').replaceChildren()
+ }
 }
 function archivePage(){
  return heading(current().name,'<input id="find" placeholder="Поиск по названию">')+`<section class="card">${hist().map((h,i)=>`<div class="item" data-search="${esc(h.name.toLowerCase())}">${ic('film')}<div class="clip">${esc(h.name)}<small>${esc(h.caption)}</small></div><small>${date(h.date)}</small><span class="${h.state==='sent'?'good':h.state==='error'?'error':'accent'}">${esc(statuses[h.state]||h.state)}</span>${b('details','chevron-right','','flat',i)}</div>`).join('')||empty('history','История пока пуста','Здесь появятся отправленные и запланированные видео')}</section>`
@@ -113,8 +119,17 @@ function stats(){
 function connections(){
  const keys=Object.keys(S.keys)
  const inputs=ks=>ks.map(k=>field(k.replaceAll('_',' ') + (S.keys[k]?' · сохранено':''),k,'','password')).join('')
- return heading('Ключи общие для всех профилей Next. Оставь поля пустыми, чтобы сохранить прежние значения.',b('keys','save','Сохранить','primary'))+
- `<div class="two"><div class="card pad stack"><h2 class="row">${ic('cloud')}Cloudflare R2</h2>${inputs(keys.slice(1))}</div><div class="stack"><div class="card pad stack"><h2 class="row">${ic('layers')}Buffer</h2>${inputs(keys.slice(0,1))}${b('check','activity','Проверить подключение')}</div><div class="card pad stack"><h2>TikTok</h2><p>Для этого режима подключи канал TikTok в Buffer и укажи его в профиле JetVideo.</p>${b('profile','user','Параметры канала')+'</div><div class="card pad stack"><h2>ACRCloud</h2>'+b('fxMusicKeys','music','Настроить проверку музыки')}</div></div></div>`
+ return heading('R2 общий для всех аккаунтов. Buffer выбирается в параметрах каждого аккаунта. Пустые поля сохраняют прежние значения.',b('keys','save','Сохранить','primary'))+
+ `<div class="two"><div class="card pad stack"><h2 class="row">${ic('cloud')}Cloudflare R2</h2>${inputs(keys.slice(1))}
+ ${b('r2Usage','hard-drive','Проверить объём бакета')}
+ ${b('r2Preview','trash-2','Очистить опубликованные видео')}
+ <small>Автоочистка при запуске и каждые 30 минут, пока работает JetVideo. Удаляются облачные копии с подтверждением Buffer.</small>
+ <div id="r2Meter" aria-live="polite"></div>
+ <small>JetVideo проверяет бакет перед каждой загрузкой. Порог 10 ГБ. Другие бакеты и месячный расход не учитываются.</small></div><div class="stack"><div class="card pad stack"><h2 class="row">${ic('layers')}Buffer</h2>${inputs(keys.slice(0,1))}
+ <small>Основное подключение · ${esc(S.buffers.main)}</small>
+ ${Object.entries(S.buffers).map(([id,name])=>b('bufferEdit','settings-2',name+' · '+S.profiles.filter(p=>p.buffer===id).length+' акк.','',id)).join('')}
+ ${b('bufferEdit','plus','Добавить Buffer')}
+ ${b('check','activity','Проверить выбранный аккаунт')}</div><div class="card pad stack"><h2>TikTok</h2><p>Для этого режима подключи канал TikTok в Buffer и укажи его в профиле JetVideo.</p>${b('profile','user','Параметры канала')+'</div><div class="card pad stack"><h2>ACRCloud</h2>'+b('fxMusicKeys','music','Настроить проверку музыки')}</div></div></div>`
 }
 function sync(){
  return heading(current().name)+`<section class="card pad stack"><h2>Сверка с Buffer</h2><p>Обновляет статусы ранее отправленных роликов. Для опубликованных видео применяются правила очистки R2 из профиля.</p><div>${b('sync','refresh-cw','Синхронизировать','primary')+b('fxCompare','list-checks','Сравнить записи')}</div></section><section class="card pad stack"><h2>Локальные папки</h2><p>Файлы Next хранятся отдельно от JetVideo 1.2.0.</p><div class="row">${b('folder','folder','Очередь')+b('out','folder','Экспорт')+b('fxFolders','folder-cog','Управление')}</div></section>`
@@ -258,10 +273,55 @@ async function action(a,k){
  case 'go':return render(k)
  case 'close':if(!busyOp)drawer.close();return
  case 'fold':fold=!fold;nav();icons();return
- case 'profiles':return modal('Аккаунты',S.profiles.map(p=>b('select','user',p.name,p.id===S.selected?'pine':'',p.id)).join('')+b('new','plus','Добавить аккаунт','primary'))
+ case 'profiles':return modal('Аккаунты',S.profiles.map(p=>b('select','user',p.name+' · '+p.bufferName,p.id===S.selected?'pine':'',p.id)).join('')+b('new','plus','Добавить аккаунт','primary'))
  case 'select':reviewOnly=false;return save('select',{pid:k},'Аккаунт выбран')
  case 'new':case 'profile':return profile(a==='new')
- case 'create':case 'update':return save(a==='create'?'new':'profile',{name:val('name'),channel:val('channel'),org:val('org')})
+ case 'create':case 'update':return save(a==='create'?'new':'profile',{name:val('name'),channel:val('channel'),org:val('org'),buffer:val('profileBuffer')})
+ case 'bufferEdit':
+  return modal(k?'Параметры Buffer':'Добавить Buffer',
+   field('Название','bufferName',S.buffers[k]||'')+
+   field(k?'Новый API-ключ · оставь пустым, чтобы сохранить прежний':'API-ключ Buffer','bufferToken','','password')+
+   b('bufferSave','check','Сохранить','primary',k)+
+   (k&&k!=='main'?b('bufferRemove','trash-2','Удалить подключение','',k):''))
+ case 'bufferSave':
+  return save('bufferSave',{id:k,name:val('bufferName'),token:val('bufferToken')},'Подключение сохранено')
+ case 'bufferRemove':
+  if(confirm('Удалить подключение '+S.buffers[k]+' из JetVideo?'))return save('bufferRemove',{id:k},'Подключение удалено')
+  return
+ case 'r2Preview':{
+  modal('Очистка Cloudflare R2','<div id="cleanupInfo">Сверяю историю с Buffer…</div>')
+  const result=await job('r2Preview',{})
+  const info=$('#cleanupInfo')
+  info.innerHTML=`<h3>К удалению · ${result.count} видео · ${(result.size/1e6).toFixed(1)} МБ</h3>
+   <p>Из прежних версий · ${result.legacy}. Только облачные копии опубликованных роликов.</p>
+   ${result.errors?'<p>Часть данных недоступна. Неподтверждённые файлы пропущены.</p>':''}`
+  if(result.count){
+   const remove=document.createElement('button')
+   remove.className='primary'
+   remove.textContent='Удалить из R2'
+   remove.onclick=async()=>{
+    if(busyOp)return
+    remove.disabled=true
+    try{
+     const done=await job('r2Clean',{ids:result.ids})
+     info.textContent=`Удалено · ${done.count} из ${result.count}. Освобождено ${(done.size/1e6).toFixed(1)} МБ. Ошибок · ${done.errors}.`
+     await action('r2Usage')
+    }catch(e){remove.disabled=false;error(e)}
+   }
+   info.after(remove)
+  }
+  return
+ }
+ case 'r2Usage':{
+  const meter=$('#r2Meter')
+  meter.textContent='Проверяю сохранённый бакет…'
+  try{
+   const {used,limit}=await api('r2Usage')
+   const status=used>=limit?'Порог достигнут · загрузка остановлена':used>=limit*.9?'Мало места':'Доступно '+((limit-used)/1e9).toFixed(2)+' ГБ'
+   meter.innerHTML=`<progress style="width:100%" max="${limit}" value="${used}"></progress><p style="color:${used>=limit?'#ff8989':used>=limit*.9?'#ffc573':'inherit'}">${(used/1e9).toFixed(3)} из 10 ГБ · ${status}</p>`
+  }catch(error){meter.textContent=error.message}
+  return
+ }
  case 'keys':return save('keys',Object.fromEntries(Object.keys(S.keys).map(k=>[k,val(k)])))
  case 'pick':case 'pickFolder':return afterDrop(await api(a,{target:page==='editor'?'editor':'queue'}))
  case 'out':case 'folder':return api('folder',{output:a==='out'})
@@ -410,6 +470,6 @@ async function tick(){
 async function startNext(){
  if(started)return
  started=true
- try{await refresh('home');tick()}catch(e){main.textContent=e.message;error(e)}
+ try{await refresh('home');tick();pcStart()}catch(e){main.textContent=e.message;error(e)}
 }
 
