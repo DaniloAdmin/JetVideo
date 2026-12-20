@@ -22,12 +22,13 @@ Turn episodes into vertical clips with local Whisper captions, built-in loops an
 
 | PC | Splitting and Whisper Base | 1080p60 editing | Auto editing and Large v3 |
 |---|---|---|---|
-| Processor | Ryzen 5 2600 / i5-8400 | Ryzen 5 5600 / i5-12400F | Ryzen 7 7700 / i5-14600KF |
-| Memory | 8 GB | 16 GB | 32 GB |
-| Graphics | Integrated | RTX 4060 / 3060 12 GB | RTX 4070 12 GB |
-| Free SSD space | 20 GB | 50 GB | 100 GB |
+| Processor | 4 cores | 6 cores | 6–8 cores |
+| Memory | 8 GB | 16 GB | 16 GB |
+| Graphics | Integrated | Integrated | Integrated |
 
-Guidelines for Windows 10/11 x64 with WebView2. Allow extra space for source media and intermediate files on long projects. CPU processing is available and may take longer. Acceleration requires a compatible NVIDIA GPU, driver and the relevant Setup components. Allow 8–12 GB of VRAM for Large v3 with precise timing.
+These are guidelines for Windows 10/11 x64 with WebView2. All three workflows can run on the CPU. For long projects with Large v3, 32 GB of RAM gives more headroom. For optional acceleration on a compatible NVIDIA GPU, install the latest driver and choose CUDA for transcription or NVENC for export in Setup.
+
+Allow about 17 GiB of working space for 30 minutes of source video or 31 GiB for an hour. Source files, JetVideo and models need additional space. [Disk space calculator](https://go.jetvideo.workers.dev/#requirements).
 
 ## New in 2.0.0
 
