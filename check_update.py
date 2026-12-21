@@ -69,3 +69,4 @@ with tempfile.TemporaryDirectory() as d:
     Core.watching=[]
     with Core.jobs:assert 'error' in bridge.call('updateInstall',{})
 print('OK: versions, archive validation, rollback, replacement, settings, models, WATCH and busy guards')
+

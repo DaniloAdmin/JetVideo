@@ -139,7 +139,10 @@ class SplitRecovery:
         self.data['fast_sources'][str(source)] = count
         self._save()
 
-    def finish(self):
+    def discard_scratch(self):
         if self.scratch.resolve() == self.output.resolve() / self.scratch.name:
             shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def finish(self):
+        self.discard_scratch()
         self.path.unlink(missing_ok=True)

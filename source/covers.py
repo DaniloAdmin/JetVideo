@@ -73,6 +73,31 @@ def title(opts, config, number):
     return text.replace('{part}',str(number))
 
 
+def preflight(root,config,videos):
+    if not videos or not config.get('cover'):
+        return
+    from bot import BotError
+    opts=settings(config['cover'])
+    if opts['mode']=='frame':
+        return
+    path=root/'cover-assets'/(opts['image']+'.png')
+    try:
+        with Image.open(path) as picture:
+            picture.verify()
+    except (OSError,ValueError,SyntaxError) as exc:
+        raise BotError('Автообложка · картинка недоступна или повреждена. Выбери её заново.') from exc
+    if opts['mode']=='dynamic':
+        problems=[]
+        for video in videos:
+            try:
+                title(opts,config,video_number(video))
+            except (ValueError,BotError,KeyError,TypeError) as exc:
+                problems.append(f'{video.name} — {exc}')
+        if problems:
+            extra=f' • ещё файлов с ошибками {len(problems)-3}' if len(problems)>3 else ''
+            raise BotError('Автообложка · '+' • '.join(problems[:3])+extra)
+
+
 def draw(root, config, opts, size, number):
     file = root/'cover-assets'/(opts['image']+'.png')
     if not file.is_file():

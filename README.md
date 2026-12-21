@@ -2,9 +2,20 @@
 
 [English](README.md) · [Українська](README.uk.md) · [Русский](README.ru.md)
 
-Turn episodes into vertical clips with local Whisper captions, built-in loops and account-specific covers. Schedule TikTok posts across Buffer connections and update JetVideo Next directly on Windows.
+Edit episodes and films into vertical clips, add local Whisper subtitles and schedule TikTok posts with Buffer, Post for Me or Zernio.
 
-**[Download Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/JetVideo-Setup.exe)** · [Portable ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/JetVideo-Next-2.0.1-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/SHA256SUMS.txt)
+**[Download Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/JetVideo-Setup.exe)** · [Portable ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/JetVideo-Next-2.1.0-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/SHA256SUMS.txt)
+
+## New in 2.1.0
+
+- Choose a provider per account and run WATCH across all three. Buffer uses Cloudflare R2. Post for Me and Zernio accept direct uploads.
+- Review Zernio videos in one window. Choose visibility and confirm each post while earlier uploads run. Keep the window open until the queue finishes. Check Zernio before retrying a failed upload.
+- WATCH waits for earlier files to finish copying. Pause clips in ready, reset approvals or move files to ready/removed.
+- Find highlights locally, review film credits and inserts, and refine scene boundaries before splitting. Film suggestions can span up to five minutes.
+- Search anime by title, label individual episodes and use optional backgrounds, loops and subtitles. Check settings before rendering.
+- Recover interrupted work, undo and redo edits, and select the latest split results separately. Updated diagnostics, help and per-account own-brand disclosure for Buffer.
+
+**Updating from 2.0.1.** Click the version in the footer, download the update, save work, stop WATCH and confirm the restart. Profiles, models and settings are preserved. From 2.0.0, use Setup.
 
 ## New in 2.0.1
 

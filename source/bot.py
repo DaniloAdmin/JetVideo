@@ -28,7 +28,10 @@ import mimetypes
 from urllib.parse import quote
 
 import requests
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError, ClientError, ConnectTimeoutError, EndpointConnectionError,
+    NoCredentialsError, PartialCredentialsError, ProxyConnectionError, ReadTimeoutError, SSLError,
+)
 from credential_store import CredentialError, load_env
 from threading import Event
 from typing import Callable
@@ -202,7 +205,15 @@ def caption_for(config: dict[str, Any], part: int, filename: str = '') -> str:
     ).strip()
     return series_caption(text, filename)
 
+def buffer_disclosure(enabled):
+    if enabled is True:
+        return {'metadata': {'tiktok': {'isBrandOrganic': True, 'isBrandedContent': False}}}
+    return {}
+
+
 class BufferClient:
+    brand_organic = False
+
     def __init__(self, key: str):
         self.key = key
 
@@ -291,6 +302,7 @@ class BufferClient:
             "schedulingType": "automatic",
             "mode": "customScheduled",
             "dueAt": iso_utc(due_at),
+            **buffer_disclosure(self.brand_organic),
             "assets": [{"video": {"url": url, "metadata": {"thumbnailOffset": int(thumb_ms)}}}],
         }
         result = self.gql(q, {"input": inp})["createPost"]
@@ -304,6 +316,45 @@ class StorageError(BotError):
     pass
 
 
+def r2_list_error(exc):
+    prefix = 'R2 · проверка объёма (ListObjectsV2)'
+    if isinstance(exc, ClientError):
+        status = exc.response.get('ResponseMetadata', {}).get('HTTPStatusCode')
+        code = exc.response.get('Error', {}).get('Code')
+        hints = {
+            'AccessDenied': 'доступ к списку файлов запрещён. Проверь, что ключ R2 разрешён для этого бакета.',
+            'InvalidAccessKeyId': 'R2 не узнаёт Access Key ID. Сверь, что ключ и endpoint относятся к одному аккаунту Cloudflare.',
+            'SignatureDoesNotMatch': 'R2 отклонил подпись. Сверь пару Access Key ID и Secret Access Key и адрес S3.',
+            'NoSuchBucket': 'бакет не найден. Сверь имя бакета и адрес S3 в Cloudflare.',
+            'RequestTimeTooSkewed': 'время компьютера отличается от времени сервера. Синхронизируй часы Windows.',
+            'ExpiredToken': 'срок действия токена истёк.',
+            'SlowDown': 'R2 ограничил частоту запросов. Повтори проверку чуть позже.',
+            'PermanentRedirect': 'R2 требует другой адрес S3. Скопируй endpoint из настроек бакета, включая регион, если он указан.',
+            'AuthorizationHeaderMalformed': 'R2 отклонил параметры авторизации. Сверь адрес S3 и регион бакета.',
+        }
+        details = [f'HTTP {status}'] if type(status) is int else []
+        if isinstance(code, str) and code in hints:
+            details.append(code)
+            hint = hints[code]
+        else:
+            hint = 'сервер отклонил запрос. Проверь S3 endpoint и параметры подключения.'
+        suffix = ' · '.join([prefix, *details])
+        return f'{suffix}. {hint}'
+    if isinstance(exc, SSLError):
+        detail = 'не удалось проверить TLS-сертификат или установить защищённое соединение.'
+    elif isinstance(exc, ProxyConnectionError):
+        detail = 'не удалось подключиться через прокси.'
+    elif isinstance(exc, (ConnectTimeoutError, ReadTimeoutError)):
+        detail = 'истекло время ожидания ответа от R2.'
+    elif isinstance(exc, EndpointConnectionError):
+        detail = 'не удалось подключиться к S3 endpoint. Проверь адрес и доступ к сети.'
+    elif isinstance(exc, (NoCredentialsError, PartialCredentialsError)):
+        detail = 'отсутствует или неполная пара ключей R2.'
+    else:
+        detail = 'клиент R2 не смог выполнить запрос.'
+    return f'{prefix}. {detail}'
+
+
 class R2Client:
     cleanup_root = None
     limit = 10_000_000_000
@@ -314,7 +365,7 @@ class R2Client:
             pages = self.s3.get_paginator('list_objects_v2').paginate(Bucket=self.bucket)
             return sum(obj['Size'] for page in pages for obj in page.get('Contents', []))
         except (BotoCoreError, ClientError, OSError) as exc:
-            raise StorageError('R2: не удалось проверить объём. Проверь сеть и права ListObjects для бакета.') from exc
+            raise StorageError(r2_list_error(exc)) from exc
 
     def check_space(self, size=0):
         used = self.usage()
@@ -451,6 +502,16 @@ class R2Client:
         log(tr('R2 OK: запись, публичное чтение и удаление работают.'))
 
 
+_queue_samples = {}
+
+def queue_key(root, config):
+    return (Path(root).resolve(), *(config.get(k) for k in (
+        'buffer_id','target_tiktok_channel','target_tiktok_channel_id','buffer_organization_name')))
+
+def queue_sample(root, config):
+    return _queue_samples.get(queue_key(root, config))
+
+
 class Bot:
     def __init__(self, root: Path, *, credentials_path: Path | None = None, profile_id: str = "default",
                  stop_event: Event | None = None):
@@ -490,6 +551,16 @@ class Bot:
         for d in (self.ready, self.scheduled, self.posted):
             d.mkdir(parents=True, exist_ok=True)
 
+        connection=self.config.get('buffer_id','main')
+        self.zernio = connection == 'zernio'
+        self.direct_upload = connection in ('pfm','zernio')
+        self.provider = {'pfm':'Post for Me','zernio':'Zernio'}.get(connection,'Buffer')
+        if self.direct_upload:
+            import zernio, postforme
+            self.buffer = zernio.Client(credentials) if self.zernio else postforme.Client(credentials, self.config.get('pfm_privacy'))
+            self.r2 = None
+            self.org = self.channel = None
+            return
         from credential_store import buffer_key
         vals = {
             "BUFFER_API_KEY": buffer_key(credentials, self.config.get('buffer_id', 'main')),
@@ -506,6 +577,7 @@ class Bot:
         _secrets.update(vals[k] for k in ('BUFFER_API_KEY', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'))
 
         self.buffer = BufferClient(vals["BUFFER_API_KEY"])
+        self.buffer.brand_organic = self.config.get("buffer_brand_organic") is True
         self.r2 = R2Client(
             vals["R2_ENDPOINT"],
             vals["R2_ACCESS_KEY_ID"],
@@ -541,10 +613,12 @@ class Bot:
         tt = [c for c in channels if str(c.get("service", "")).lower() == "tiktok"]
         wanted_id = str(self.config.get("target_tiktok_channel_id", "")).strip()
         wanted = self.config.get("target_tiktok_channel", "").strip().lower().lstrip("@")
+        if self.direct_upload and not wanted_id:
+            raise BotError('Выбери канал из списка в параметрах профиля')
         if wanted_id:
             matches = [c for c in tt if str(c.get("id")) == wanted_id]
             if not matches:
-                raise BotError(tr('TikTok-канал Buffer с ID {0} больше не доступен. Проверь привязку профиля.').format(wanted_id))
+                raise BotError(tr('TikTok-канал с ID {0} больше не доступен. Проверь привязку профиля.').format(wanted_id))
             self.channel = matches[0]
         elif wanted:
             matches = [c for c in tt if wanted in {str(c.get("name","")).lower().lstrip("@"), str(c.get("displayName", "")).lower().lstrip("@")}]
@@ -558,10 +632,18 @@ class Bot:
             raise BotError(tr('Очередь TikTok-канала в Buffer стоит на паузе'))
         if getattr(self, 'check_watch_channel', None):
             self.check_watch_channel(self.profile_id, self.channel['id'])
-        log(f"Buffer OK: {self.org['name']} -> {self.channel.get('displayName') or self.channel.get('name')}")
+        log(f"{self.provider} OK: {self.org['name']} -> {self.channel.get('displayName') or self.channel.get('name')}")
 
     def all_posts(self):
-        return self.buffer.posts(self.org["id"], self.channel["id"], ["scheduled", "sending", "sent", "error", "draft", "needs_approval"])
+        posts = self.buffer.posts(self.org["id"], self.channel["id"], ["scheduled", "sending", "sent", "error", "draft", "needs_approval"])
+        _queue_samples[queue_key(self.root,self.config)] = dict(
+            count=sum(p.get('status') in ('scheduled','sending') for p in posts),
+            at=datetime.now(timezone.utc).isoformat(),service=self.provider)
+        return posts
+
+    def queueStatus(self):
+        self.resolve(allow_paused=True)
+        self.all_posts()
 
     def _sync_file(self, item, status, part, *, manual_sync):
         """Never claim a file from ready by its name alone."""
@@ -623,10 +705,10 @@ class Bot:
             if len(matches) == 1:
                 item['buffer_post_id'] = matches[0]['id']
                 item['status'] = matches[0]['status']
-                log(tr('✓ Восстановлен ответ Buffer для {0}').format(item.get('filename', key)))
+                log(tr('✓ Восстановлен ответ сервиса для {0}').format(item.get('filename', key)))
             else:
                 item['status'] = 'uncertain'
-                log(tr('⚠ {0}: результат отправки не подтверждён. Автоповтор заблокирован; проверь Buffer/TikTok.').format(item.get('filename', key)))
+                log(tr('⚠ {0}: результат отправки не подтверждён. Автоповтор заблокирован; проверь сервис и TikTok.').format(item.get('filename', key)))
             save_json(self.state_path, self.state)
         by_id = {p["id"]: p for p in posts}
         changed = False
@@ -636,7 +718,7 @@ class Bot:
                 continue
             status = post.get("status")
             if item.get("status") == "sent" and status != "sent":
-                log(tr('⚠ Часть {0}: локально уже опубликована, Buffer показывает {1}. Не меняю статус опубликованного ролика автоматически').format(part, status))
+                log(tr('⚠ Часть {0}: локально уже опубликована, сервис показывает {1}. Не меняю статус опубликованного ролика автоматически').format(part, status))
                 continue
             if item.get("status") != status:
                 item["status"] = status
@@ -647,7 +729,7 @@ class Bot:
                 if post.get('sentAt') and item.get('sent_at') != post['sentAt']:
                     item['sent_at'] = post['sentAt']
                     changed = True
-                if self.config.get("cleanup_r2_after_sent", True) and item.get("r2_key") and not item.get("r2_cleaned"):
+                if self.r2 and self.config.get("cleanup_r2_after_sent", True) and item.get("r2_key") and not item.get("r2_cleaned"):
                     if self.r2.delete(item["r2_key"]) is not False:
                         item["r2_cleaned"] = True
                         changed = True
@@ -680,7 +762,7 @@ class Bot:
                 continue
             original = by_id.get(str(item.get("buffer_post_id")))
             if original is not None:
-                log(tr('⛔ Часть {0}: пост всё ещё в Buffer (статус {1}). Ничего не изменено').format(part, original.get('status')))
+                log(tr('⛔ Часть {0}: пост всё ещё в сервисе (статус {1}). Ничего не изменено').format(part, original.get('status')))
                 results["skipped"].append(part)
                 continue
             if part in active_parts or part in sent_parts:
@@ -784,7 +866,7 @@ class Bot:
         for idx, (start_hm, end_hm) in enumerate(self.daily_windows()):
             start = local.replace(hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0)
             end = local.replace(hour=end_hm[0], minute=end_hm[1], second=0, microsecond=0)
-            if start <= local <= end:
+            if start <= local < end:
                 return (local.date().isoformat(), idx)
         return None
 
@@ -827,10 +909,24 @@ class Bot:
 
                 if lower.second or lower.microsecond:
                     lower = lower.replace(second=0, microsecond=0) + timedelta(minutes=1)
-                if lower > end:
-                    continue
+                # Half-open windows share no minute. Avoid gaps and ambiguous
+                # wall times when a daylight saving transition crosses a slot.
                 span_minutes = int((end - lower).total_seconds() // 60)
-                due = lower + timedelta(minutes=random.randint(0, span_minutes))
+                if span_minutes <= 0:
+                    continue
+                if lower.utcoffset() != end.replace(fold=1).utcoffset():
+                    valid=[]
+                    for n in range(span_minutes):
+                        local=lower+timedelta(minutes=n)
+                        if local.utcoffset()!=local.replace(fold=1).utcoffset():
+                            continue
+                        if local.astimezone(timezone.utc).astimezone(tz)==local:
+                            valid.append(local)
+                    if not valid:
+                        continue
+                    due=random.choice(valid)
+                else:
+                    due=lower+timedelta(minutes=random.randrange(span_minutes))
                 used_slots.add(key)
                 return due.astimezone(timezone.utc)
 
@@ -838,12 +934,13 @@ class Bot:
 
     def check(self):
         self.resolve()
-        log(f'R2 · {self.r2.check_space() / 1e9:.3f} из 10 ГБ')
-        self.r2.check_access()
+        if self.r2:
+            log(f'R2 · {self.r2.check_space() / 1e9:.3f} из 10 ГБ')
+            self.r2.check_access()
         posts = self.all_posts()
         n = sum(1 for p in posts if p.get("status") in {"scheduled", "sending"})
         rows = list_videos(self.ready, include_originals=True)
-        log(tr('Очередь Buffer: {0} пост(ов). Видео ready/: {1}.').format(n, len(rows)))
+        log(tr('Очередь публикаций: {0} пост(ов). Видео ready/: {1}.').format(n, len(rows)))
         for part, paths in video_groups(rows):
             if len(paths) > 1:
                 log('⚠ ' + conflict_message(part, paths))
@@ -859,19 +956,25 @@ class Bot:
     def _refresh_queue(self, *, preview=False):
         self.resolve()
         binding = self.state.get('channel_id')
-        if binding and binding != self.channel['id']:
-            raise BotError(tr('История принадлежит другому Buffer-каналу. Создай отдельный профиль.'))
+        if binding and binding != self.channel['id'] and self.state['items']:
+            if binding != self.config.get('previous_binding') or any(
+                item.get('status') not in ('sent','returned','rejected') for item in self.state['items'].values()
+            ):
+                raise BotError('История принадлежит другому каналу. Создай отдельный профиль.')
         posts = self.all_posts()
         if not preview:
             self.state['channel_id'] = self.channel['id']
+            if binding != self.channel['id']:
+                save_json(self.state_path, self.state)
             self.reconcile(posts)
-            posts = self.all_posts()
+            if not self.direct_upload:
+                posts = self.all_posts()
         occupied = self.occupied_parts(posts)
         queued = sum(1 for p in posts if p.get("status") in {"scheduled", "sending"})
         maxq = int(self.config.get("max_queue_posts", 10))
         queued += sum(1 for v in self.state['items'].values() if v.get('status') in ('submitting', 'uncertain'))
         slots = max(0, maxq - queued)
-        log(tr('Buffer queue: {0}/{1}; свободно {2}.').format(queued, maxq, slots))
+        log(f'{self.provider} queue: {queued}/{maxq}; свободно {slots}.')
         return posts, occupied, slots
 
     def _planned_fields(self, video, part, digest, previous, cursor, used_slots, saved, settings):
@@ -908,6 +1011,10 @@ class Bot:
 
     def _send_video(self, part, video, digest, previous, due, caption, *, automatic=False):
         from covers import prepared
+        if previous.get('status') in ('submitting','uncertain'):
+            raise BotError('Ответ сервиса не подтверждён. Повтор заблокирован. Сверь историю публикаций.')
+        if self.zernio and automatic:
+            raise BotError('Для Zernio требуется одобрение')
         offset = int(self.config.get('thumbnail_offset_ms', 1000))
         if previous.get('status') == 'uploaded':
             url, r2_key = previous['r2_url'], previous['r2_key']
@@ -916,7 +1023,7 @@ class Bot:
             if self.config.get('cover', {}).get('mode') in ('static', 'dynamic'):
                 log(f'Подготовка обложки · {video.name}')
             with prepared(self.root, self.config, video, offset) as (upload_path, offset):
-                url, r2_key = self.r2.upload(upload_path, part)
+                url, r2_key = (self.buffer if self.direct_upload else self.r2).upload(upload_path, part)
         item = {'filename': video.name, 'source_filename': video.name, 'due_at': iso_utc(due),
                 'ready_pending': True, 'thumbnail_offset_ms': offset,
                 'r2_key': r2_key, 'r2_url': url, 'status': 'uploaded',
@@ -949,7 +1056,8 @@ class Bot:
         except PostRejected:
             item['status'] = 'rejected'
             save_json(self.state_path, self.state)
-            self.r2.delete(item['r2_key'])
+            if self.r2 and item['r2_key']:
+                self.r2.delete(item['r2_key'])
             raise
         except Exception as exc:
             item['status'] = 'uncertain'
@@ -958,7 +1066,7 @@ class Bot:
                 self.reconcile(self.all_posts())
             except Exception:
                 pass
-            raise BotError(tr('{0}: ответ Buffer не подтверждён; повтор заблокирован. Выполни сверку. {1}').format(video.name, redact(exc))) from exc
+            raise BotError(tr('{0}: ответ сервиса не подтверждён; повтор заблокирован. Выполни сверку. {1}').format(video.name, redact(exc))) from exc
         item.update(buffer_post_id=post['id'], status=post['status'], due_at=post.get('dueAt') or iso_utc(due))
         save_json(self.state_path, self.state)
         return item
@@ -974,23 +1082,25 @@ class Bot:
                 raise OSError(tr('Файл изменился во время проверки.'))
             shutil.move(str(video), str(dest))
         except OSError as exc:
-            log(tr('⚠ Пост в Buffer создан, но видео осталось в ready: {0}. Повторно не отправлять!').format(exc))
-            raise BotError(tr('Пост создан в Buffer, но файл не перемещён. История сохранена, проверь папки.')) from exc
+            log(tr('⚠ Пост создан, но видео осталось в ready: {0}. Повторно не отправлять!').format(exc))
+            raise BotError(tr('Пост создан в сервисе, но файл не перемещён. История сохранена, проверь папки.')) from exc
         item['ready_pending'] = False
         save_json(self.state_path, self.state)
-        log(tr('✓ Часть {0} добавлена в Buffer').format(video_number(video) or part) + f' · {dest.name}')
+        log(f'✓ Часть {video_number(video) or part} добавлена в {self.provider}' + f' · {dest.name}')
 
     def fill(self, *, stop_event: Event | None = None, force_review: bool = False):
+        self.waiting_for_copy = False
         self._fill(stop_event=stop_event, force_review=force_review)
 
     def _fill(self, *, stop_event=None, force_review=False, preview=None):
         stop_event = stop_event or self.stop_event or Event()
-        review_mode = force_review or self.reviews.enabled()
+        review_mode = self.zernio or force_review or self.reviews.enabled()
         pending = {item.part: item for item in self.reviews.list(self.review_profile_id)}
         posts, occupied, slots = self._refresh_queue(preview=preview is not None)
         if slots == 0:
             return
         rows = list_videos(self.ready)
+        paused = self.reviews.paused(self.review_profile_id)
         candidates = []
         remote_parts = {part_from_text(post.get('text', '')) for post in posts}
         for n, paths in video_groups(rows):
@@ -1001,9 +1111,17 @@ class Bot:
                 break
             resume = self.state['items'].get(str(n), {}).get('status') == 'uploaded'
             if n not in occupied or (resume and n not in remote_parts):
-                candidates.append((n, paths[0]))
+                path = paths[0]
+                if path in paused and paused[path] == self.reviews.revision(path):
+                    continue
+                candidates.append((n, path))
         checked = None
         pending_names = {item.filename.casefold() for item in pending.values()}
+        if self.config.get('cover'):
+            from covers import preflight
+            preflight(self.root,self.config,[path for part,path in candidates
+                      if self.state['items'].get(str(part),{}).get('status')!='uploaded'
+                      and part not in pending and path.name.casefold() not in pending_names])
         if self.check_music and not review_mode and candidates and preview is None:
             to_check = [path for part, path in candidates
                         if part not in pending and path.name.casefold() not in pending_names]
@@ -1023,7 +1141,7 @@ class Bot:
                        for n, _ in rows if n in occupied]
             if blocked:
                 sample = ", ".join(f"{n} ({status or 'Buffer'})" for n, status in blocked[:12])
-                log(tr('Нет новых частей: {0} файл(ов) в ready заблокированы историей или Buffer: {1}').format(len(blocked), sample))
+                log(tr('Нет новых частей: {0} файл(ов) в ready заблокированы историей или очередью: {1}').format(len(blocked), sample))
                 log(tr('Для нового выпуска с повторной нумерацией выдели видео в очереди и нажми «Новый выпуск».'))
             else:
                 log(tr('Новых видео для очереди нет. Поддерживаются MP4, MOV и WebM с любыми именами.'))
@@ -1067,8 +1185,10 @@ class Bot:
                 continue
             if not collect_for_review and submitted >= slots:
                 break
+            file_ready = False
             try:
                 with stable_file(video, float(self.config.get('file_stable_seconds', 15))):
+                    file_ready = True
                     revision = file_revision(video)
                     digest = fingerprint(video)
                     if digest in planned_digests:
@@ -1117,13 +1237,14 @@ class Bot:
                         cursor = due
                         continue
             except OSError as exc:
-                log(f'↷ {video.name}: {exc}')
-                continue
+                self.waiting_for_copy = not file_ready
+                log(f'Очередь ждёт {video.name}. {exc} Следующие части отложены до повторной проверки.')
+                break
             self._move_after_submission(part, video, item, revision)
             submitted += 1
             cursor = due
 
-    def approve_review(self, item_id: str, caption: str, due_at: datetime):
+    def approve_review(self, item_id: str, caption: str, due_at: datetime, *, consent=None):
         caption, due_at = validate_review_fields(caption, due_at)
         if due_at <= datetime.now(timezone.utc):
             raise ReviewError(tr('Выбранное время публикации уже прошло. Укажи будущее время.'))
@@ -1134,18 +1255,23 @@ class Bot:
             if part == review.part and paths != [video]:
                 raise ReviewError(conflict_message(part, paths))
         posts, occupied, slots = self._refresh_queue()
+        if self.zernio:
+            self.buffer.authorize(self.channel['id'],consent)
         if self.channel['id'] != review.channel_id:
             raise ReviewError(tr('Канал профиля изменился. Проверь профиль и обнови очередь одобрения.'))
         state_item = self.state['items'].get(str(review.part), {})
+        if state_item.get('status')!='uploaded' and self.config.get('cover'):
+            from covers import preflight
+            preflight(self.root,self.config,[video])
         if (any(part_from_text(post.get('text', '')) == review.part for post in posts)
                 or review.part in occupied and state_item.get('status') != 'uploaded'):
-            raise ReviewError(tr('Эта часть уже есть в истории публикаций или в Buffer.'))
+            raise ReviewError(tr('Эта часть уже есть в истории публикаций или в очереди.'))
         if slots == 0:
-            raise ReviewError(tr('В Buffer нет свободных мест. Повтори, когда появится место.'))
+            raise ReviewError(tr('В очереди нет свободных мест. Повтори, когда появится место.'))
         slot = self._slot_key(due_at)
         if ((slot is not None and slot in self.used_window_slots(posts))
                 or any(parse_dt(p.get('dueAt')) == due_at for p in posts if p.get('status') in ('scheduled', 'sending'))):
-            raise ReviewError(tr('Это время уже занято в очереди Buffer. Выбери другое время.'))
+            raise ReviewError(tr('Это время уже занято в очереди. Выбери другое время.'))
 
         stop_event = self.stop_event or Event()
         checked = None
@@ -1185,7 +1311,7 @@ class Bot:
                     break
                 except Exception as exc:
                     log(tr('ОШИБКА: {0}: {1}').format(type(exc).__name__, exc))
-                if stop_event.wait(mins * 60):
+                if stop_event.wait(20 if getattr(self, 'waiting_for_copy', False) else mins * 60):
                     break
         finally:
             log(tr('WATCH: остановлен.'))

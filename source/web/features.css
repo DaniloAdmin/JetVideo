@@ -52,4 +52,49 @@ dialog:has(.workbench) #problem:empty{display:none}
 .event.warning{color:#f3ba67}
 .event.queue{color:#9bbcf8}
 .pipeline .flat{padding:2px 5px}
+.momentSetup strong{min-width:0}
+.filmCut{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
+.filmCut:has(input:checked){border-color:var(--vio)}
+.filmCut .actions button{padding:6px;font-size:11px}
+#filmRows{min-height:80px;overflow:auto}
+#filmRows small{padding:12px 0}
+.workbench:has(#filmRows) .monitor{width:100%;height:32vh}
+.workbench:has(#filmRows) .inspector{max-height:calc(100vh - 105px)}
+#filmTime{font-variant-numeric:tabular-nums}
+.momBench>.stack:first-child{overflow:auto;min-height:0}
+.momBench .monitor{width:100%;height:clamp(145px,31vh,360px);aspect-ratio:auto}
+.momBench #momName{min-width:0}
+#momOrigin{flex:none}
+#momClock,.momTimes input,.momRow strong{font-variant-numeric:tabular-nums}
+.momTimes{gap:7px}
+.momBench #momSeek{appearance:none;height:7px;padding:0;margin:5px 7px;cursor:pointer;border:none;background:linear-gradient(to right,var(--line) var(--in),var(--vio) var(--in) var(--out),var(--line) var(--out))}
+#momSeek::-webkit-slider-thumb{appearance:none;width:7px;height:17px;background:var(--fg);border-radius:3px}
+.momModes{display:flex;gap:3px;background:var(--bg);border-radius:8px;padding:3px}
+.momModes button{flex:auto;padding:7px 4px;border-color:transparent;background:transparent}
+.momModes button.on{background:var(--soft);color:#c0b9ff}
+#momList{display:flex;flex-direction:column;gap:5px;min-height:122px;overflow:auto;flex:1}
+.momRow{display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--card);border:1px solid transparent;border-radius:9px}
+.momRow.active{border-color:var(--vio);background:#242238}
+.momRow button{flex:1;display:grid;text-align:left;grid-template-columns:minmax(0,1fr);background:transparent;border:0;padding:10px 0;gap:4px}
+.momRow:hover{background:var(--soft)}
+.momRow .clip{font-weight:400;color:var(--dim)}
+.momRow input{cursor:pointer}
+.momRow small{font-weight:450}
+.momSend.stack{gap:6px}
+.momBench .inspector{height:calc(100vh - 120px);overflow:hidden}
+#momLookup[open]{display:grid;gap:6px}
+@media(max-height:640px){.momBench .monitor{height:30vh}.momBench .inspector{overflow:auto}.momBench .row button{padding:6px}}
 
+
+#lastError{position:fixed;bottom:40px;right:18px;z-index:100;background:var(--side);padding:14px;max-width:min(480px,90vw);border:1px solid var(--err);border-radius:10px;box-shadow:0 8px 24px #0006}
+#lastError span,#problem span{display:block;max-height:105px;overflow:auto;overflow-wrap:anywhere;margin-bottom:8px}
+dialog.issueHelp{width:min(500px,94vw);height:fit-content;max-height:85vh;margin:auto;overflow:auto;overflow-wrap:anywhere}
+.event [data-issue]{display:block;margin-top:5px;font-size:12px}
+.momBench #momSeek{width:calc(100% - 14px);min-width:0}
+@media(max-width:940px){
+ .workbench{grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:12px}
+ .workbench .inspector{padding-left:12px}
+ .workbench .row{flex-wrap:wrap}
+ .workbench .row input[type=range]{min-width:60px;flex:1}
+ .workbench .bar{gap:5px}
+}

@@ -40,16 +40,13 @@ async function pcRun(){
  if($('#pcEstimate')&&flow?.step===0)pcEstimate()
  if($('#pcBody'))pcDisplay()
  else if(!failure)toast('Проверка завершена · результаты в «Производительность ПК»')
- if(failure)toast(failure)
+ if(failure)error(Error(failure))
 }
 async function pcStart(){
  try{
  pcReport=await api('pcState')
  pcChoice=await api('pcChoice')
- if(!pcReport&&!S.watch.length){
-  await new Promise(resolve=>setTimeout(resolve,1200))
-  if(!pcBusy&&!pcReport&&!drawer.open&&!poll.watch?.length&&!poll.cut&&!busyOp)await pcRun()
- }
+ if(!pcReport)pcButton.title='Производительность ПК · запустить тест вручную'
  }catch(e){toast('Проверка ПК недоступна · '+e.message)}
 }
 pcButton.onclick=async()=>{

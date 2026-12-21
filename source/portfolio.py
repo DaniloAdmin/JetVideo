@@ -32,6 +32,7 @@ class ReadyRemoval:
     folder: Path
     identity: tuple[int, int, int, int, int] | None = None
     item_id: str | None = None
+    mode: str = "archive"
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,7 @@ def _archive_video(video: Path) -> Path:
     folder.mkdir(exist_ok=True)
     info = folder.lstat()
     if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-        raise PortfolioError(tr('Папка removed должна быть обычной папкой внутри ready.'))
+        raise PortfolioError(tr('Папка removed должна быть обычной папкой внутри папки с видео.'))
     destination = folder / video.name
     index = 1
     while True:
@@ -104,10 +105,14 @@ def _remove_ready_video(store: ProfileStore, selection: ReadyRemoval):
 
     destination = None
     try:
-        with reviews.discard_file(selection.profile_id, selection.filename):
+        if selection.mode not in ('archive', 'pause', 'ready'):
+            raise PortfolioError('Неизвестное действие с очередью')
+        with reviews.discard_file(selection.profile_id, selection.filename,
+                                  path=video, pause=selection.mode == 'pause'):
             if ready_file_identity(video) != identity:
                 raise PortfolioError(tr('Видео изменилось. Выбери его заново.'))
-            destination = _archive_video(video)
+            if selection.mode == 'archive':
+                destination = _archive_video(video)
     except Exception:
         if destination is not None:
             _move_ready_file(destination, video)
@@ -142,41 +147,44 @@ def scheduled_folders(store: ProfileStore, ids: list[str]) -> dict[str, Path]:
     return selected
 
 
-def clear_scheduled_files(workspace: Path, confirmed_folders: dict[str, Path]) -> tuple[int, list[str]]:
-    removed = 0
-    errors = []
+def scheduled_plan(store, folders):
+    plan = {}
+    for pid, folder in folders.items():
+        records = bot.load_json(store.get(pid).root/'state.json', {}).get('items', {})
+        known = {(row.get('filename'), row.get('sha256')) for row in records.values() if row.get('sha256')}
+        for name, digest in known:
+            if not name or Path(name).name != name or Path(name).suffix.lower() not in VIDEO_EXTS:
+                continue
+            path = folder/name
+            try:
+                identity = ready_file_identity(path)
+            except (FileNotFoundError, PortfolioError):
+                continue
+            plan[path] = (identity, digest)
+    return plan
+
+
+def clear_scheduled_files(workspace, confirmed_folders, plan):
+    removed, errors = 0, []
     with exclusive_workspace(workspace):
         store = ProfileStore(workspace)
         if scheduled_folders(store, list(confirmed_folders)) != confirmed_folders:
             raise PortfolioError(tr('Папки scheduled изменились. Запусти очистку заново.'))
-        for folder in confirmed_folders.values():
+        current = scheduled_plan(store, confirmed_folders)
+        for path, (identity, digest) in plan.items():
             try:
-                if folder.resolve() != folder:
-                    raise OSError(tr('Путь к папке изменился'))
-                entries = list(folder.iterdir())
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                errors.append(f'{folder}: {exc}')
-                continue
-            for path in entries:
-                try:
-                    info = path.lstat()
-                    if not stat.S_ISREG(info.st_mode):
-                        continue
-                    if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                        continue
-                    path.unlink()
-                    removed += 1
-                except FileNotFoundError:
-                    continue
-                except OSError as exc:
-                    errors.append(f'{path}: {exc}')
+                if (current.get(path) != (identity, digest) or fingerprint(path) != digest
+                        or ready_file_identity(path) != identity):
+                    raise PortfolioError('Файл изменился или отличается от истории')
+                _archive_video(path)
+                removed += 1
+            except (OSError, PortfolioError) as exc:
+                errors.append(f'{path.name}: {exc}')
     return removed, errors
 
 
 def run_profiles(workspace: Path, ids: list[str], job: str, *, require_review: bool = False) -> dict[str, str | None]:
-    if job not in ('check', 'plan', 'fill', 'sync'):
+    if job not in ('check', 'plan', 'fill', 'sync','queueStatus'):
         raise ValueError(tr('Неизвестная операция'))
     if len(ids) != len(set(ids)):
         raise PortfolioError(tr('Аккаунт повторяется в списке обработки'))
@@ -198,7 +206,7 @@ def run_profiles(workspace: Path, ids: list[str], job: str, *, require_review: b
                     channel_id = instance.channel['id']
                     if channel_id in used_channel_ids:
                         earlier = used_channel_ids[channel_id]
-                        msg = tr('Два профиля ссылаются на один Buffer-канал: {0} и {1}. Отправка заблокирована.').format(earlier.name, profile.name)
+                        msg = tr('Два профиля ссылаются на один TikTok-канал: {0} и {1}. Отправка заблокирована.').format(earlier.name, profile.name)
                         results[earlier.id] = msg
                         results[profile.id] = msg
                         prepared.pop(earlier.id, None)
@@ -248,7 +256,7 @@ def review_video_path(workspace: Path, profile_id: str, item_id: str) -> Path:
     return review_video(ready, review.filename)
 
 
-def _approve_pending(store, profile_id, item_id, caption, due_at, *, stop_event=None, guard=None):
+def _approve_pending(store, profile_id, item_id, caption, due_at, *, stop_event=None, guard=None, consent=None):
     profile = store.get(profile_id)
     if not profile.active:
         raise PortfolioError(tr('Архивные аккаунты нельзя публиковать'))
@@ -259,14 +267,14 @@ def _approve_pending(store, profile_id, item_id, caption, due_at, *, stop_event=
         instance = bot.Bot(profile.root, credentials_path=store.workspace / '.env', profile_id=profile.id,
                            stop_event=stop_event)
         instance.check_watch_channel = guard
-        instance.approve_review(item_id, caption, due_at)
+        instance.approve_review(item_id, caption, due_at, consent=consent)
     finally:
         bot.set_log_context('')
 
 
-def approve_pending(workspace: Path, profile_id: str, item_id: str, caption: str, due_at):
+def approve_pending(workspace: Path, profile_id: str, item_id: str, caption: str, due_at, *, consent=None):
     with exclusive_workspace(workspace):
-        _approve_pending(ProfileStore(workspace), profile_id, item_id, caption, due_at)
+        _approve_pending(ProfileStore(workspace), profile_id, item_id, caption, due_at, consent=consent)
 
 
 class WatchGroup:
@@ -341,7 +349,7 @@ def _watch_profiles(workspace, ids, stop_event, requests, group):
     def reserve(pid, channel):
         with channel_lock:
             if any(key != pid and value == channel for key, value in channels.items()):
-                raise PortfolioError(tr('Buffer-канал уже используется другим профилем. Отправка заблокирована.'))
+                raise PortfolioError(tr('TikTok-канал уже используется другим профилем. Отправка заблокирована.'))
             channels[pid] = channel
 
     # Resolve legacy names before publishing. Accounts with stable IDs need no
@@ -388,7 +396,7 @@ def _watch_profiles(workspace, ids, stop_event, requests, group):
                 request.callback(None)
             elif request:
                 _approve_pending(store, pid, request.item_id, request.caption, request.due_at,
-                                 stop_event=token, guard=reserve)
+                                 stop_event=token, guard=reserve, consent=request.consent)
                 request.callback(None)
             else:
                 instance = bot.Bot(profile.root, credentials_path=store.workspace / '.env',
@@ -400,6 +408,8 @@ def _watch_profiles(workspace, ids, stop_event, requests, group):
                     reserve(pid, instance.channel['id'])
                 if not token.is_set() and not stop_event.is_set():
                     instance.fill()
+                    if getattr(instance, 'waiting_for_copy', False):
+                        interval = 20
         except MusicPreflightBlocked as exc:
             if request:
                 request.callback(bot.redact(exc))

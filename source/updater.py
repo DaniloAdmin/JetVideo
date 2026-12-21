@@ -197,3 +197,6 @@ class Updates:
                 run_exe(self.stage/'helper.exe', '--apply-update')
             else:
                 shutil.rmtree(self.stage, ignore_errors=True)
+
+
+

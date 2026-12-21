@@ -7,7 +7,7 @@ from pathlib import Path
 from unicodedata import category
 from urllib.parse import urlsplit
 
-from bot import StorageError, BotError, BufferClient, R2Client, iso_utc, load_json, save_json
+from bot import buffer_disclosure, StorageError, BotError, BufferClient, R2Client, iso_utc, load_json, save_json
 from credential_store import CredentialError, load_env
 from i18n import tr
 from media_files import VIDEO_EXTS, fingerprint, stable_file, video_id
@@ -226,6 +226,7 @@ def _submit(client, account, title, url, thumbnail_ms, due_at, scheduling_type):
         asset['metadata'] = {'thumbnailOffset': thumbnail_ms}
     return client.gql(CREATE_QUERY, {'input': {
         'text': title, 'channelId': account.channel_id, 'schedulingType': scheduling_type,
+        **buffer_disclosure(scheduling_type == 'automatic' and getattr(client, 'brand_organic', False)),
         'mode': 'customScheduled', 'dueAt': iso_utc(due_at), 'assets': [{'video': asset}],
     }})['createPost']
 
@@ -308,7 +309,8 @@ def _under_lock(client, account, path, title, thumbnail_ms, storage, journal, on
 
 def publish_buffer_video(credentials_path: Path, account: BufferAccount, path: Path, *, title: str,
                          thumbnail_ms: int | None, confirmed: bool, on_progress=None, buffer_id='main', cover_profile=None,
-                         due_at: datetime | None = None, scheduling_type: str = 'automatic') -> BufferPublishResult:
+                         due_at: datetime | None = None, scheduling_type: str = 'automatic',
+                         brand_organic: bool = False) -> BufferPublishResult:
     if confirmed is not True:
         raise BufferPublishError('Подтверди отправку видео на выбранный аккаунт.', code='confirmation')
     if not isinstance(account, BufferAccount) or not account.service_id:
@@ -331,7 +333,9 @@ def publish_buffer_video(credentials_path: Path, account: BufferAccount, path: P
         with stable_file(path, age_seconds=0), exclusive_workspace(journal):
             storage = R2Client(*settings, namespace=f'tiktok-preview-{account.channel_id}')
             storage.cleanup_root = Path(credentials_path).parent
-            return _under_lock(BufferClient(key), account, path, title, thumbnail_ms, storage, journal,
+            client = BufferClient(key)
+            client.brand_organic = brand_organic
+            return _under_lock(client, account, path, title, thumbnail_ms, storage, journal,
                                on_progress, due_at, scheduling_type, cover_profile)
     except WorkspaceBusy:
         raise BufferPublishError('Другая публикация из предпросмотра ещё обрабатывается.', code='busy') from None

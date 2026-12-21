@@ -11,7 +11,7 @@ EXE_NAME = 'JetVideo Next.exe'
 INSTALL_MARKER = 'JetVideo.installed'
 SITE_URL = 'https://go.jetvideo.workers.dev/'
 ISSUES_URL = 'https://github.com/DaniloAdmin/JetVideo/issues'
-DISPLAY_VERSION = '2.0.1'
+DISPLAY_VERSION = '2.1.0'
 VERSION = DISPLAY_VERSION
 RELEASE_TAG = f'v{VERSION}'
 

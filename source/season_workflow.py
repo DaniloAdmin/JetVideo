@@ -11,7 +11,7 @@ import requests
 
 from episode_similarity import FrameIndex, _prefix_match
 from episode_trim import (EpisodeAnalysis, EpisodeTrimError, Interval, _episode_parts, _read_media, _title_key,
-                          _transitions, _valid_interval, _verify_interval, analyse_episode)
+                          _transitions, _valid_interval, _verify_interval, analyse_episode, find_typed_anime)
 from i18n import tr
 from season_matching import (RATE, WINDOW, common_themes, match_theme, read_sound, reference_edges,
                              shared_edges, sound_agreement, theme_from)
@@ -122,7 +122,7 @@ class SeasonEpisode:
         if theme and not self.cancel.is_set():
             self.cache.remember(self.scope, kind, theme)
 
-    def analyse(self, session, videos, mal_id=None, local_only=False):
+    def analyse(self, session, videos, mal_id=None, local_only=False, episode_number=None):
         confirmed, proposals = {}, {}
         for kind in THEME_KINDS:
             if self.cancel.is_set():
@@ -135,7 +135,8 @@ class SeasonEpisode:
         self.analysis = analyse_episode(
             self.ffmpeg, self.ffprobe, self.source, self.cancel, videos,
             inspected_media=(self.media, self.duration), matches=confirmed,
-            compare_previous=len(videos) == 1, session=session, mal_id=mal_id, local_only=local_only,
+            compare_previous=len(videos) == 1 and episode_number is None, session=session, mal_id=mal_id,
+            local_only=local_only, episode_number=episode_number,
         )
         for kind, estimate in proposals.items():
             if kind not in self.analysis.confirmed:
@@ -260,18 +261,32 @@ def _compare_neighbours(ep, cancel, status, failed):
         ep.analysis.notice = tr('Рядом нет серий с таким же названием и номером сезона.')
 
 
-def analyse_season(ffmpeg, ffprobe, videos, cache, cancel, status, failed, *, mal_id=None, neighbours=False, local_only=False, keep_order=False):
+def analyse_season(ffmpeg, ffprobe, videos, cache, cancel, status, failed, *, mal_id=None, neighbours=False,
+                   local_only=False, keep_order=False, anime_title='', episode_numbers=None):
     episodes, groups = [], {}
     with requests.Session() as session:
         ordered = videos if keep_order else sorted(videos, key=source_order)
+        lookup_error = ''
+        if anime_title and not local_only and not cancel.is_set():
+            status('Ищу аниме в каталогах…')
+            try:
+                mal_id = find_typed_anime(session,anime_title,max((episode_numbers or {}).values(),default=1))
+            except EpisodeTrimError as error:
+                lookup_error = str(error)
         for number, source in enumerate(ordered, start=1):
             if cancel.is_set():
                 return episodes
             status(tr('Ищу заставки {0}/{1}…').format(number, len(videos)))
             try:
                 episode = SeasonEpisode(source, ffmpeg, ffprobe, cache, cancel)
-                episode.analyse(session, videos, mal_id=mal_id, local_only=local_only)
-                if neighbours and len(videos)==1 and len(episode.analysis.confirmed)<2:
+                if anime_title:
+                    scope = f'mal:{mal_id}' if mal_id else f'title:{_title_key(anime_title)}'
+                    episode.scope = sha256(scope.encode()).hexdigest()
+                episode.analyse(session, videos, mal_id=mal_id, local_only=local_only or bool(lookup_error),
+                                episode_number=(episode_numbers or {}).get(source))
+                if lookup_error:
+                    episode.analysis.notice = lookup_error
+                if neighbours and not anime_title and len(videos)==1 and len(episode.analysis.confirmed)<2:
                     _compare_neighbours(episode,cancel,status,failed)
                 episodes.append(episode)
                 groups.setdefault(episode.scope, []).append(episode)

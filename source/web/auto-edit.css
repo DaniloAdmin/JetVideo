@@ -22,7 +22,7 @@ dialog:has(.flow) #problem:not(:empty),dialog:has(#flowSub) #problem:not(:empty)
 .flowStatus span{display:block}
 .flowStatus.active{border-color:var(--vio);background:#24213c}
 .flowSpan{border-top:1px solid var(--line);padding-top:10px;gap:6px}
-.flowSpan>.two{grid-template-columns:1fr auto;align-items:end}
+.flowSpan>.two{grid-template-columns:minmax(0,1fr) max-content;align-items:end}
 .flowSpan button{padding:7px}
 .flowTrack{height:10px;position:relative;background:#146358;border-radius:4px;overflow:hidden}
 .flowTrack span{position:absolute;height:100%;background:#f6956b}
@@ -30,8 +30,11 @@ dialog:has(.flow) #problem:not(:empty),dialog:has(#flowSub) #problem:not(:empty)
 .flowJoin small{display:block;font-variant-numeric:tabular-nums}
 .flowJoin button{font-size:11px;padding:5px 8px}
 .flowNumbers label{width:65px}
+.flowChapter{display:grid;gap:6px;min-width:0;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--line);padding-top:10px}
 .flowFile small{display:block}
-.flowPreview #flowSample,.flowPreview video{height:calc(100vh - 354px);min-height:220px}
+.flowPreview{height:calc(100vh - 208px);overflow-y:auto}
+.flowPreview #flowSample{flex:1 0 155px;grid-template-rows:minmax(0,1fr)}
+.flowPreview #flowSample video{height:100%;min-height:0;object-fit:contain}
 .flowPreview #flowSample{display:grid;place-items:center;background:#08090d;border-radius:9px}
 .flowResult video{height:calc(100vh - 246px);min-height:225px}
 .flowPath{word-break:break-all}
@@ -40,7 +43,7 @@ dialog:has(#flowSub) .workbench .inspector{max-height:calc(100vh - 216px)}
 dialog:has(.flow) .task,dialog:has(#flowSub) .task{position:sticky;top:0;background:var(--side);z-index:3}
 @media(max-height:720px){
  .flowGrid video{height:30vh}
- .flowPreview video,.flowPreview #flowSample{height:calc(100vh - 254px)}
+ .flowPreview{height:calc(100vh - 185px)}
  .flowJoin{padding:4px 9px}
  .flowGrid>.stack:first-child{gap:5px}
  .flowSide{max-height:calc(100vh - 185px)}

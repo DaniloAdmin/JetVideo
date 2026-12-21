@@ -19,43 +19,59 @@ function bench(title,left,right){
 let busyOp=false
 async function job(cmd,data){
  if(busyOp)throw Error('Сначала заверши текущую задачу')
+ if(flow?.projectId&&($('#flowSub')||$('.flow'))&&['speech','burn','flowReview','renderMontage','analyze','split'].includes(cmd))data={...data,flowKey:flow.projectId}
  const panel=$('dialog>.stack')
  const info=document.createElement('div')
- const canStop=['speech','burn','analyze','trim','music','split','flowReview','renderMontage'].includes(cmd)
+ const canStop=['speech','burn','analyze','trim','music','split','flowReview','renderMontage','moments'].includes(cmd)
  info.className='task row'
  info.innerHTML='<progress></progress><span></span>'+(canStop?b('fxCancel','square','Остановить'):'')
  panel.prepend(info);drawer.scrollTop=0;icons();busyOp=true
  const content=panel.querySelector('.flow,.workbench')
  if(content)content.inert=true
+ const startedAt=Date.now()
+ let changedAt=startedAt,last=''
+ const label=({flowPreflight:'Проверка параметров',mxMedia:'Проверка исходников',speech:'Распознавание речи',burn:'Наложение субтитров',analyze:'Поиск фрагментов',trim:'Удаление фрагментов',flowReview:'Подготовка проверки',renderMontage:'Монтаж',moments:'Поиск моментов',split:'Нарезка',targets:'Поиск каналов',publish:'Отправка ролика',music:'Проверка музыки',spell:'Проверка текста'})[cmd]||'Обработка'
+ info.querySelector('span').textContent=label
  const timer=setInterval(()=>{
   const percent=poll.cut&&poll.progress>0?Math.min(100,poll.progress):0
   const progress=info.querySelector('progress')
   if(percent){progress.max=100;progress.value=percent}
   else progress.removeAttribute('value')
-  info.querySelector('span').textContent=(poll.status||'Выполняется…')+(percent?' · '+percent+'%':'')
+  if(info.dataset.stopping)return
+  const note=poll.cut&&poll.status&&poll.status!=='Выполняется…'?poll.status:''
+  const state=note+' '+percent
+  if(last!==state){last=state;changedAt=Date.now()}
+  info.querySelector('span').textContent=label+' · '+stamp((Date.now()-startedAt)/1000)+(note?' · '+note:'')+(percent&&!note.includes('%')?' · '+percent+'%':'')+(Date.now()-changedAt>60000?' · Больше минуты без новых данных. Не запускай задачу повторно.':'')
  },200)
- try{return await api(cmd,data)}
+ try{
+  if((cmd==='speech'||cmd==='burn')&&$('#cueList'))await persist(true)
+  return await api(cmd,data)
+ }
  finally{clearInterval(timer);info.remove();if(content)content.inert=false;busyOp=false}
 }
-drawer.addEventListener('cancel',e=>{if(busyOp)e.preventDefault()})
+drawer.addEventListener('cancel',e=>{
+ if(busyOp||flowBusy||$('#cueList')||$('.flow'))e.preventDefault()
+ if(!busyOp&&!flowBusy&&($('#cueList')||$('.flow')))action('close').catch(error)
+})
 async function finish(message,id){
  if(id)clipId=id
  drawer.close();await refresh();toast(message)
 }
 $('#help').onclick=()=>{
- modal('Справка JetVideo',`<input id="ask" type="search" placeholder="Как выложить видео?"><small>Поиск по инструкциям на этом компьютере</small><div class="stack" id="answers"></div>`)
+ modal('Справка JetVideo',`<input id="ask" type="search" placeholder="Тема, код или текст ошибки"><small>Поиск по инструкциям на этом компьютере</small><div class="stack" id="answers"></div>`)
  const input=$('#ask'),list=$('#answers')
  async function search(){
   const q=input.value
   const rows=await api('guide',{q})
   if(input.value!==q)return
-  list.innerHTML=rows.map(([,title,link,body],i)=>`<details class="card pad" ${q&&i===0?'open':''}><summary>${esc(title)}</summary><p>${esc(body)}</p>${b('fxGo','arrow-right','Открыть раздел','pine',link)}</details>`).join('')||empty('search','Тема не найдена','Попробуй «субтитры», «ключ R2» или «расписание».')
+  const tips=guideResults(q)
+  list.innerHTML=(q.trim()?tips:"")+rows.map(([,title,link,body],i)=>`<details class="card pad" ${q&&!tips&&i===0?'open':''}><summary>${esc(title)}</summary><p>${esc(body)}</p>${b('fxGo','arrow-right','Открыть раздел','pine',link)}</details>`).join('')+(!q.trim()?tips:'')||empty('search','Тема не найдена','Попробуй «субтитры», «ключ R2» или «расписание».')
   icons()
  }
  input.oninput=()=>search().catch(error);input.focus();input.oninput()
 }
 async function featureAction(a,k){
- if(a==='fxCancel')return api('cancel')
+ if(a==='fxCancel')return stopTask('cancel')
  if(busyOp)return toast('Дождись завершения задачи')
  if($('#problem'))$('#problem').textContent=''
  switch(a){
@@ -64,10 +80,11 @@ async function featureAction(a,k){
   const buffer=val('profileBuffer')
   const accounts=await job('targets',{buffer})
   if(buffer!==val('profileBuffer'))return
-  if(!accounts.length)throw Error('В Buffer не найдено каналов TikTok')
-  $('#targetList').innerHTML=choose('Организация и канал','selectTarget',[['','Выбери канал'],...accounts.map((r,n)=>[n,r.organization_name+' · '+(r.username||r.display_name)])])
+  if(!accounts.length)throw Error('Нет подключённых каналов TikTok в выбранном сервисе')
+  $('#targetList').innerHTML=choose('Выбери канал TikTok','selectTarget',[['','Выбери канал'],...accounts.map((r,n)=>[n,r.organization_name+' · '+(r.username||r.display_name)])])
   $('#selectTarget').onchange=()=>{
    const account=accounts[val('selectTarget')]
+   $('#channel').dataset.cid=account?.channel_id||'';if(!account)$('#channel').value=''
    if(account){$('#org').value=account.organization_name;$('#channel').value=account.username||account.display_name}
   }
   return
@@ -82,9 +99,11 @@ async function featureAction(a,k){
  case 'fxGo':drawer.close();return render(k)
  case 'fxSub':requireClip();return subtitlePanel()
  case 'fxSeason':requireClip();return seasonPanel()
+ case 'fxMoments':requireClip();return openMoments()
+ case 'fxFilm':requireClip();return filmPanel()
  case 'fxBanner':requireClip();return bannerPanel()
  case 'fxMore':return modal('Действия · '+current().name,
-  b('fxSingle','send','Разовая публикация','primary')+b('fxMusic','music','Проверить музыку в очереди')+b('fxMusicKeys','settings','Настроить ACRCloud')+b('fxFolders','folder-cog','Управление файлами')+b('fxPrefs','settings-2','Фоновая работа')+
+  b('fxSingle','send','Разовая публикация','primary')+b('fxMusic','music','Проверить музыку в очереди')+b('fxMusicKeys','settings','Настроить ACRCloud')+b('fxFolders','folder-cog','Управление файлами')+b('fxStorage','hard-drive','Хранилище и диагностика')+b('fxPrefs','settings-2','Фоновая работа')+
   (S.watch.length?'':b('fxWatch','radio','WATCH для всех аккаунтов')))
  case 'fxRemoveAccount':{
   const acc=S.archived.find(p=>p.id===k)
@@ -117,18 +136,60 @@ async function featureAction(a,k){
   await api('archive',{archive:a==='fxArchive',id:k});return finish('Список аккаунтов обновлён')
  }
  case 'fxArchived':return modal('Архив аккаунтов',S.archived.map(p=>'<div class="bar">'+b('fxRestoreAccount','archive-restore','Вернуть · '+p.name,'',p.id)+b('fxRemoveAccount','trash-2','Удалить','flat error',p.id)+'</div>').join('')||empty('archive','Архив пуст'))
- case 'fxWatch':
-  if(confirm('Запустить WATCH для всех аккаунтов Next? '+(S.approval?'Потребуется одобрение.':'Видео будут отправляться автоматически!'))){
-   drawer.close();await api('watch',{all:true});await refresh()
+ case 'fxWatch':{
+  S=await api('state')
+  const ready=S.profiles.filter(p=>p.channel&&!p.folderError)
+  const summary=S.profiles.map(p=>p.name+' · '+(p.folderError||(!p.channel?'пропуск, канал не выбран':'@'+p.channel))).join('\n')
+  if(!ready.length)throw Error('Нет готовых аккаунтов. Проверь каналы и папки.')
+  if(confirm(summary+'\n\nЗапустить WATCH для '+ready.length+' из '+S.profiles.length+'? '+(S.approval?'Потребуется одобрение.':'Buffer и Post for Me отправляют автоматически. Для Zernio требуется одобрение.'))){
+   drawer.close();await api('watch',{all:true,include:ready.map(p=>p.id)});await refresh()
   }return
- case 'fxFolders':return modal('Локальные файлы',`<h3>Папка scheduled</h3><p>Удаляет локальные копии из scheduled без возможности отмены. Расписание в Buffer сохранится. Проверь, есть ли у тебя оригиналы.</p>${b('fxClear','trash-2','Очистить · '+current().name,'error')+b('fxClear','trash-2','Очистить для всех профилей','error','all')}<h3>Вернуть части в ready</h3><p>Сначала сверь статусы с Buffer, чтобы не отправить ролик повторно.</p>${field('Номера или коды частей через запятую','parts','')+b('fxRestore','rotate-ccw','Восстановить')}`)
+ }
+ case 'fxStorage':{
+  const fmt=n=>n>=1073741824?(n/1073741824).toFixed(2)+' ГиБ':size(n)
+  modal('Хранилище и диагностика','<div id="storageInfo">Проверка кэша…</div><h3>Диагностика</h3><small>Версия, память, модули, последние 50 операций и типы ошибок. Без текста журнала, названий файлов, аккаунтов и ключей. Отчёт сохраняется только на этом компьютере.</small>'+b('fxReport','file-down','Сохранить отчёт')+'<p id="reportLocation" style="overflow-wrap:anywhere"></p>')
+  const box=$('#storageInfo')
+  const stats=await api('storage')
+  if(!box.isConnected)return
+  box.innerHTML='<h3>Свободно · '+fmt(stats.free)+'</h3><p>Экспорт и пробы · '+fmt(stats.exports)+'<br>Блоки монтажа · '+fmt(stats.render)+'<br>Кэш предпросмотра · '+fmt(stats.total)+'<br>Архив кэша · '+fmt(stats.archived)+'</p>'+
+   '<small>В архив попадут неиспользуемые миниатюры и копии видео старше 7 дней. Экспорт, блоки монтажа и файлы проектов останутся на месте. Архив занимает место на диске, пока ты не удалишь его содержимое вручную.</small>'+
+   (stats.warning?'<p class="error">'+esc(stats.warning)+'</p>':'')+
+   (stats.count?'<details><summary>В архив · '+stats.count+' файлов · '+fmt(stats.available)+'</summary><small style="display:block;max-height:130px;overflow:auto;overflow-wrap:anywhere">'+stats.names.map(esc).join('<br>')+'</small></details>'+b('fxArchiveCache','archive','В архив','',stats.token):'')+
+   (stats.saved?b('fxRestoreCache','undo-2','Вернуть из архива','',stats.token)+b('fxCacheFolder','folder','Открыть архив'):'')+
+   (!stats.count&&!stats.warning?'<p>Нет старых файлов для архива.</p>':'')
+  return
+ }
+ case 'fxCacheFolder':return api('cacheFolder')
+ case 'fxArchiveCache':case 'fxRestoreCache':{
+  const restore=a==='fxRestoreCache'
+  if(!confirm(restore?'Вернуть файлы из архива без замены существующих?':'Переместить перечисленные копии в архив кэша?'))return
+  let result
+  try{result=await job(restore?'cacheRestore':'cacheArchive',{token:k})}
+  catch(e){await featureAction('fxStorage');throw e}
+  await featureAction('fxStorage')
+  $('#storageInfo')?.insertAdjacentHTML('afterbegin','<p>Перемещено · '+result.moved+' · пропущено '+result.skipped+'</p>')
+  return
+ }
+ case 'fxReport':{
+  const where=$('#reportLocation')
+  where.textContent=await api('diagnostics')
+  return
+ }
+ case 'fxFolders':return modal('Локальные файлы',`<h3>Папка scheduled</h3><p>Копии из истории JetVideo перемещаются в scheduled/removed. Расписание сохраняется. Чтобы освободить место, проверь и удали архив вручную.</p>${b('fxClear','trash-2','Очистить · '+current().name,'error')+b('fxClear','trash-2','Очистить для всех профилей','error','all')}<h3>Вернуть части в ready</h3><p>Сначала сверь статусы с Buffer, чтобы не отправить ролик повторно.</p>${field('Номера или коды частей через запятую','parts','')+b('fxRestore','rotate-ccw','Восстановить')}`)
  case 'fxClear':{
   const ids=k?S.profiles.map(p=>p.id):[S.selected]
   const locations=await api('scheduledPreview',{all:!!k,ids})
-  if(confirm('Удалить безвозвратно ВСЕ файлы в этих папках?\n'+Object.values(locations).join('\n'))){
-   const [n,errs]=await api('clearScheduled',{all:!!k,ids,locations})
-   modal('Удалено файлов · '+n,errs.map(s=>'<p>'+esc(s)+'</p>').join('')||'<p>Очистка завершена.</p>')
-  }return
+  const files=locations.files
+  if(!files.length)return toast('Нет локальных копий с записью в истории')
+  modal('Проверка scheduled','<p>Переместить в removed · '+files.length+' файлов · '+size(files.reduce((n,f)=>n+f.size,0))+'</p><div style="max-height:42vh;overflow:auto">'+files.map(f=>'<p style="overflow-wrap:anywhere">'+esc(f.name)+' · '+size(f.size)+'</p>').join('')+'</div><small>Файлы можно вернуть из scheduled/removed. Место на диске пока не освободится.</small><button id="archiveScheduled">Переместить в архив</button>')
+  $('#archiveScheduled').onclick=async e=>{
+   e.target.disabled=true
+   try{
+    const [n,errs]=await api('clearScheduled',{all:!!k,ids,locations:{token:locations.token}})
+    modal('В архив перенесено · '+n,errs.map(s=>'<p>'+esc(s)+'</p>').join('')||'<p>Готово. Копии в scheduled/removed.</p>')
+   }catch(err){error(err)}
+  }
+  return
  }
  case 'fxRestore':{
   const parts=val('parts').split(/[,\s]+/)
@@ -137,7 +198,7 @@ async function featureAction(a,k){
  }
  case 'fxCompare':{
   const rows=await api('compare')
-  return modal('Расхождения с Buffer',rows.map(r=>`<div class="card pad"><h3>Часть ${esc(r.part)}</h3>JetVideo · ${esc(statuses[r.local]||r.local)} → Buffer · ${esc(statuses[r.remote]||r.remote)}<small>${esc(r.post_id)}</small></div>`).join('')||empty('check','Расхождений нет'))
+  return modal('Расхождения с сервисом',rows.map(r=>`<div class="card pad"><h3>Часть ${esc(r.part)}</h3>JetVideo · ${esc(statuses[r.local]||r.local)} → ${service()} · ${esc(statuses[r.remote]||r.remote)}<small>${esc(r.post_id)}</small></div>`).join('')||empty('check','Расхождений нет'))
  }
  case 'fxMusicKeys':{
   const settings=await api('tools')
@@ -164,11 +225,14 @@ async function featureAction(a,k){
 let subtitles,spellErrors=[],saver=Promise.resolve(),saveTimer
 function persist(now=false){
  const draft=subtitles,id=draft.id
- clearTimeout(saveTimer)
+ clearTimeout(saveTimer);saveTimer=null
  const save=()=>{
+  saveTimer=null
   const data=structuredClone(draft)
   saver=saver.catch(()=>{}).then(()=>api('draft',{id,data}))
-  saver.then(()=>{if($('#autosave')&&subtitles===draft)$('#autosave').textContent='Черновик сохранён'}).catch(error)
+  const pending=saver
+  const status=message=>{if($('#autosave')&&subtitles===draft&&pending===saver&&!saveTimer)$('#autosave').textContent=message}
+  saver.then(()=>status('Черновик сохранён'),e=>{status('Не удалось сохранить черновик');error(e)})
   return saver
  }
  if(now)return save()
@@ -208,12 +272,13 @@ function listCues(i=-1){
 }
 async function subtitlePanel(guided=false){
  const id=clipId
+ if(saveTimer&&subtitles)await persist(true)
  await saver.catch(()=>{})
  const [tools,data]=await Promise.all([api('tools'),api('draft',{id})])
  const style={font:'Inter',size:5,width:84,x:50,y:72,color:'#ffffff',accent:'#ffe15c',highlight:false,background:false,outline:3,...data.style}
  subtitles={id,style,cues:data.cues||[]}
  bench('Субтитры · '+clipNow().name,preview(id)+
- `<div class="bar"><small id="autosave">Черновик на компьютере</small>${b('fxAddCue','plus','Фраза здесь')}</div>
+ `<div class="bar"><small id="autosave">Черновик на компьютере</small>${b('fxUndoCues','undo-2','Вернуть фразы')}${b('fxAddCue','plus','Фраза здесь')}</div>
  <details class="card pad" ${innerHeight>700?"open":""}><summary>Оформление</summary><div class="three">
  ${choose('Шрифт','font',tools.fonts,style.font)+[['Размер, %','size'],['Ширина, %','width'],['Центр X, %','x'],['Центр Y, %','y'],['Обводка','outline'],['Текст','color'],['Акцент','accent']].map(([label,key])=>field(label,key,style[key],['color','accent'].includes(key)?'color':'number')).join('')}</div>
  <div class="actions">${check('background','Подложка',style.background)+check('highlight','Подсветка слов',style.highlight)}</div></details>
@@ -221,6 +286,17 @@ async function subtitlePanel(guided=false){
  `<div class="three">${choose('Whisper','model',tools.models,pcChoice.model)+choose('Язык','language',[['auto','Авто'],['ru','Русский'],['uk','Украинский']])+choose('Устройство','device',[['auto','Авто'],['cpu','CPU'],...(tools.cuda?[['cuda','CUDA']]:[])],pcChoice.device)}</div>
  <div class="actions">${b('fxSpeech','audio-lines','Распознать речь','primary')+b('fxImport','file-up','Открыть SRT')}</div>
  <div class="bar"><h3 id="cueCount"></h3>${b('fxSpell','spell-check','Проверить текст','flat')}</div><div id="fixes"></div><small>Начало и конец в секундах</small><div id="cueList"></div>`)
+ const preferences=data.recognition||{}
+ for(const name of ['model','device','language']){
+  const select=$('#'+name)
+  if(Array.from(select.options).some(o=>o.value===preferences[name]))select.value=preferences[name]
+ }
+ if(tools.nvenc&&typeof preferences.nvenc==='boolean')$('#nvenc').checked=preferences.nvenc
+ const rememberRecognition=()=>{
+  subtitles.recognition={model:val('model'),device:val('device'),language:val('language'),nvenc:on('nvenc')}
+ }
+ rememberRecognition()
+ for(const name of ['model','device','language','nvenc'])$('#'+name).onchange=()=>{rememberRecognition();persist()}
  if(guided)flowSubtitleControls()
  const v=$('#screen'),el=$('#overlay')
  v.controls=false
@@ -247,7 +323,21 @@ async function subtitlePanel(guided=false){
   }
  }
  listCues()
- drawer.addEventListener('close',()=>persist(true).catch(error),{once:true})
+ const opened=subtitles
+ drawer.addEventListener('close',()=>{if(opened===subtitles&&saveTimer)persist(true).catch(error)},{once:true})
+}
+async function changeCues(s,next,index=-1){
+ if(busyOp||s!==subtitles)return
+ const list=$('#cueList')
+ const panel=list.closest('.workbench')||list
+ panel.inert=true;busyOp=true
+ try{
+  await persist(true)
+  await api('draft',{id:s.id,backup:true,data:{cues:s.cues}})
+  s.cues=next
+  $('#fixes').replaceChildren();listCues(index)
+  await persist(true)
+ }finally{panel.inert=false;busyOp=false}
 }
 async function editorAction(a,k){
  if($('#bannerOptions'))return bannerAction(a,k)
@@ -265,11 +355,21 @@ async function editorAction(a,k){
   const i=s.cues.indexOf(c)
   listCues(i);$('#cue'+i+' textarea').focus();persist();return
  }
- case 'fxDropCue':s.cues.splice(+k,1);listCues();persist();$('#fixes').replaceChildren();return
+ case 'fxDropCue':return changeCues(s,s.cues.filter((_,i)=>i!==+k),Math.max(0,+k-1))
+ case 'fxUndoCues':{
+  const old=await api('draft',{id:s.id,backup:true})
+  if(!Array.isArray(old.cues))throw Error('Пока нет копии фраз. Она создаётся перед удалением, импортом и повторным распознаванием.')
+  if(s===subtitles&&$('#cueList')&&confirm('Вернуть фразы из предыдущей копии ('+old.cues.length+')? Текущие фразы сохранятся для обратного переключения.'))return changeCues(s,old.cues)
+  return
+ }
  case 'fxImport':case 'fxSpeech':{
   if(s.cues.length&&!confirm('Заменить текущие фразы?'))return
   const cues=a==='fxImport'?await api('pickSrt'):await job('speech',{id:s.id,model:val('model'),device:val('device'),language:val('language')})
-  if(cues?.length){s.cues=cues;$('#fixes').replaceChildren();listCues();await persist(true);v.currentTime=cues[0].start/1000}
+  if(cues?.length&&s===subtitles&&v.isConnected){
+   if(s.cues.length)await changeCues(s,cues)
+   else{s.cues=cues;$('#fixes').replaceChildren();listCues();await persist(true)}
+   v.currentTime=cues[0].start/1000
+  }
   return
  }
  case 'fxSpell':{
@@ -414,7 +514,7 @@ async function singlePanel(file){
  postFile=file;creator=null
  bench('Разовая публикация',preview(file.id)+`<h3>${esc(file.name)}</h3><div class="actions">${field('Обложка, сек','cover',0,'number')+b('fxCover','scan','Текущий кадр')}</div><small>Выбор времени использует часовой пояс компьютера · ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}</small>`,
  `<section class="stack" id="singleForm"><label>Описание и хештеги<textarea rows="4" maxlength="2200" id="postText">${esc(file.name.replace(/\.[^.]+$/,''))}</textarea></label>
- <div class="actions">${b('fxTargets','layers','Выбрать канал Buffer','primary')+(tools.auth?b('fxSignIn','user','Войти в TikTok'):'' )}</div><div class="stack" id="postOptions"><p>Для публикации через Buffer укажи ключи в «Подключениях». Прямой режим TikTok доступен при настроенном сервере авторизации.</p></div></section>`)
+ <div class="actions">${b('fxTargets','layers','Выбрать канал · '+service(),'primary')+(tools.auth?b('fxSignIn','user','Войти в TikTok'):'' )}</div><div class="stack" id="postOptions"><p>Для публикации укажи ключи в «Подключениях». Прямой режим TikTok доступен при настроенном сервере авторизации.</p></div></section>`)
  $('#cover').onchange=()=>{$('#screen').currentTime=num('cover')}
 }
 async function publishAction(a){
@@ -423,9 +523,10 @@ async function publishAction(a){
  if(a==='fxCover'){$('#cover').value=v.currentTime.toFixed(3);return}
  if(a==='fxTargets'){
   const targets=await job('targets',{})
-  if(!targets.length)throw Error('В Buffer не найдено каналов TikTok')
+  if(!targets.length)throw Error('Нет подключённых каналов TikTok в выбранном сервисе')
   creator=null
-  box.innerHTML=choose('Канал TikTok','channel',[['','Выбери канал'],...targets.map(t=>[t.channel_id,t.organization_name+' · '+(t.username||t.display_name)])])+choose('Публикация','method',[['automatic','Автоматически'],['notification','По уведомлению']])+field('Дата и время · оставь пустым для отправки сейчас','publishTime','','datetime-local')+check('useProfileCover','Использовать обложку аккаунта, если настроена',true)+send
+  box.innerHTML=choose('Канал TikTok','channel',[['','Выбери канал'],...targets.map(t=>[t.channel_id,t.organization_name+' · '+(t.username||t.display_name)])])+(isZ()?zPanel:pfm()?'<small>Видимость · '+esc(({public:'Все',private:'Только я',friends:'Друзья',followers:'Подписчики'})[S.cfg.pfm_privacy])+'</small>':choose('Публикация','method',[['automatic','Автоматически'],['notification','По уведомлению']]))+field('Дата и время · оставь пустым для отправки сейчас','publishTime','','datetime-local')+check('useProfileCover','Использовать обложку аккаунта, если настроена',true)+send
+  if(isZ())loadZOptions()
  }else if(a==='fxSignIn'){
   const t=await job('signIn',{});creator=t
   const levels={PUBLIC_TO_EVERYONE:'Все',SELF_ONLY:'Только я',MUTUAL_FOLLOW_FRIENDS:'Друзья',FOLLOWER_OF_CREATOR:'Подписчики'}
@@ -448,12 +549,12 @@ async function publishAction(a){
   }else{
    if(!val('channel'))throw Error('Выбери канал')
    who=$('#channel').selectedOptions[0].textContent
-   Object.assign(payload,{target:'buffer',useCover:on('useProfileCover'),channel:val('channel'),type:val('method'),when:val('publishTime')?new Date(val('publishTime')).toISOString():''})
+   Object.assign(payload,{target:'buffer',useCover:on('useProfileCover'),channel:val('channel'),consent:isZ()?zChoice():null,type:(pfm()||isZ())?'automatic':val('method'),when:val('publishTime')?new Date(val('publishTime')).toISOString():''})
   }
   if(!confirm('Отправить '+postFile.name+' → '+who+' · '+(payload.when?new Date(payload.when).toLocaleString():'сейчас')+'?'))return
   const result=await job('publish',payload)
   lastPublish=result.publishId
-  $('#singleForm').innerHTML=`<h3>Передано в ${creator?'TikTok':'Buffer'}</h3><p id="postResult">${esc(result.status||lastPublish)}</p>${creator?b('fxStatus','refresh-cw','Проверить статус'):''}`
+  $('#singleForm').innerHTML=`<h3>Передано в ${creator?'TikTok':service()}</h3><p id="postResult">${esc(result.status||lastPublish)}</p>${creator?b('fxStatus','refresh-cw','Проверить статус'):''}`
  }
  icons()
 }
@@ -485,18 +586,18 @@ async function drawLogs(){
    if(item.repeat&&last?.message===item.message&&last.profile===item.profile)last.count++
    else grouped.push({...item,count:1})
   }
-  return grouped.map(r=>`<article class="event ${r.tone}"><small>${esc(r.time)} ${r.count>1?' × '+r.count:''}</small>${esc(r.message)}</article>`).join('')||'<small>Нет событий</small>'
+  return grouped.map(r=>`<article class="event ${r.tone}"><small>${esc(r.time)} ${r.count>1?' × '+r.count:''}</small><span>${esc(r.message)}</span>${r.kind==="error"?'<button data-issue="'+esc(r.message)+'">Как исправить</button>':""}</article>`).join('')||'<small>Нет событий</small>'
  }
  const prev=all('.lane').map(l=>l.scrollTop)
  $('.lanes').innerHTML=S.profiles.map(p=>{
   const posts=S.history.filter(h=>h.pid===p.id&&h.state==='sent').slice(0,3)
   const pending=S.reviews.filter(r=>r.pid===p.id)
   const list=lines.filter(l=>l.profile===p.name)
-  const [count,limit]=items.find(l=>l.profile===p.name&&l.queue)?.queue||[p.scheduled,p.limit]
+  const [count,limit]=p.remote?[p.remote.count,p.limit]:items.find(l=>l.profile===p.name&&l.queue)?.queue||[p.scheduled,p.limit]
   return `<section class="lane card pad"><div class="bar"><h2 class="clip">${esc(p.name)}</h2>${S.watch.includes(p.id)?'<small class="good">WATCH</small>':''}</div>
-  <p>${esc(p.bufferName)} · ${esc(p.channel||'Без канала')}</p><br><div class="bar"><small>Очередь</small>${count}/${limit}</div><progress style="width:100%" value="${count}" max="${limit}"></progress>
-  <h3>На одобрении · ${pending.length}</h3>${pending.map(r=>`<button class="pending" data-act="fxReview" data-key="${esc(r.id)}"><span class="clip">${esc(r.name)}<small>${date(r.date)}</small></span>${ic('chevron-right')}</button>`).join('')}
-  ${posts.length?'<h3>Последние публикации</h3>'+posts.map(r=>`<p class="clip">${esc(r.name)} · ${date(r.date)}</p>`).join(''):''}
+  <p class="laneSource"><span>${esc(p.bufferName)}</span><span>${esc(p.channel||'Без канала')}</span></p><div class="bar"><small>Очередь</small>${count}/${limit}</div><progress style="width:100%" value="${count}" max="${limit}"></progress>
+  <h3>На одобрении · ${pending.length}</h3>${pending.map(r=>`<button class="pending" title="${esc(r.name)}" data-act="fxReview" data-key="${esc(r.id)}"><span class="clip">${fileLabel(r.name)}<small>${date(r.date)}</small></span>${ic('chevron-right')}</button>`).join('')}
+  ${posts.length?'<h3>Последние публикации</h3>'+posts.map(r=>`<p class="clip" title="${esc(r.name)}">${fileLabel(r.name)}<small>${date(r.date)}</small></p>`).join(''):''}
   <h3>События</h3>${entries(list)}</section>`
  }).join('')
  all('.lane').forEach((l,i)=>{if(prev[i])l.scrollTop=prev[i]})

@@ -137,18 +137,19 @@ class ProfileStore:
             other = _read(p.root / 'config.json', {})
             other_cid = str(other.get('target_tiktok_channel_id', '')).strip()
             if cid and other_cid and cid == other_cid:
-                raise ProfileError(tr('Этот Buffer-канал уже привязан к «{0}»').format(p.name))
+                raise ProfileError(tr('Этот канал уже привязан к «{0}»').format(p.name))
             other_name = str(other.get('target_tiktok_channel', '')).strip().casefold().lstrip('@')
             other_org_id = str(other.get('buffer_organization_id', '')).strip()
             other_org_name = str(other.get('buffer_organization_name', '')).strip().casefold()
             demonstrably_different = bool((org_id and other_org_id and org_id != other_org_id) or
                                            (org_name and other_org_name and org_name != other_org_name and
                                             not (org_id and other_org_id and org_id == other_org_id)))
-            if name and other_name and name == other_name and not demonstrably_different and (not cid or not other_cid):
+            mixed = any(x in ('pfm','zernio') for x in (cfg.get('buffer_id'),other.get('buffer_id')))
+            if name and name == other_name and (mixed or (not demonstrably_different and (not cid or not other_cid))):
                 raise ProfileError(tr('TikTok «{0}» уже настроен для «{1}»').format(name, p.name))
 
     def create(self, name: str, *, source_id: str | None = None,
-               channel_name: str = '', org_name: str = '', channel_id: str = '', org_id: str = '', buffer_id: str = 'main') -> Profile:
+               channel_name: str = '', org_name: str = '', channel_id: str = '', org_id: str = '', buffer_id: str = 'main', privacy=None, brand_organic=False) -> Profile:
         name = name.strip()
         if not (1 <= len(name) <= 70):
             raise ProfileError(tr('Название аккаунта должно содержать от 1 до 70 символов'))
@@ -157,6 +158,10 @@ class ProfileStore:
         source = self.get(source_id or self.selected().id)
         cfg = _read(source.root / 'config.json', {})
         cfg = copy.deepcopy(cfg)
+        cfg.pop('previous_binding',None)
+        cfg['buffer_brand_organic'] = brand_organic is True and buffer_id not in ('pfm','zernio')
+        cfg.pop('pfm_privacy',None)
+        if buffer_id=='pfm': cfg['pfm_privacy']=privacy
         cfg['buffer_id'] = buffer_id
         if cfg.pop('cover', None):
             cfg['thumbnail_offset_ms'] = 1000
@@ -212,15 +217,28 @@ class ProfileStore:
         self._commit()
 
     def save_channel(self, profile_id: str, *, channel_name: str, channel_id: str,
-                     org_name: str, org_id: str, buffer_id=None):
+                     org_name: str, org_id: str, buffer_id=None, privacy=None):
         p = self.get(profile_id)
         cfg = _read(p.root / 'config.json', {})
         state = _read(p.root / 'state.json', {'items': {}})
         old_channel = state.get('channel_id') or cfg.get('target_tiktok_channel_id')
-        if state.get('items') and old_channel and channel_id.strip() != old_channel:
+        old_provider=cfg.get('buffer_id','main')
+        switching = bool(buffer_id and old_provider!=buffer_id and any(x in ('pfm','zernio') for x in (old_provider,buffer_id)))
+        if switching and state.get('items'):
+            old_name=cfg.get('target_tiktok_channel','').casefold().lstrip('@')
+            if not old_name or old_name!=channel_name.strip().casefold().lstrip('@'):
+                raise ProfileError('История принадлежит другому TikTok. Создай отдельный профиль.')
+            if any(item.get('status') not in ('sent','returned','rejected') for item in state['items'].values()):
+                raise ProfileError('Сначала заверши очередь и выполни сверку в прежнем сервисе.')
+            cfg['previous_binding']=old_channel
+        if not switching and state.get('items') and old_channel and channel_id.strip() != old_channel:
             raise ProfileError(tr('В профиле есть история другого канала. Создай отдельный профиль.'))
         if buffer_id is not None:
             cfg['buffer_id'] = buffer_id
+            if buffer_id=='pfm':
+                cfg['pfm_privacy']=privacy
+            else:
+                cfg.pop('pfm_privacy',None)
         cfg.update(target_tiktok_channel=channel_name.strip().lstrip('@'),
                    target_tiktok_channel_id=channel_id.strip(),
                    buffer_organization_name=org_name.strip(),

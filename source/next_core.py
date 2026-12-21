@@ -6,7 +6,10 @@ from zoneinfo import ZoneInfo
 from collections import deque
 from string import Formatter
 from queue import Queue
+import postforme, zernio
+DIRECT={'pfm':postforme,'zernio':zernio}
 import background
+import maintenance, work_recovery
 import r2_cleanup
 import covers
 import bot, portfolio, insights, video_splitter, credential_store
@@ -22,7 +25,7 @@ RES = Path(__file__).resolve().parent
 TOOLS = BASE/'tools'
 FF, PROBE = (str(TOOLS/(v+'.exe')) for v in ('ffmpeg','ffprobe'))
 KEYS = ['BUFFER_API_KEY','R2_ENDPOINT','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_BUCKET_NAME','R2_PUBLIC_BASE_URL']
-CONFIG = ['cover','thumbnail_offset_ms','target_tiktok_channel','buffer_organization_name','timezone','max_queue_posts','watch_interval_minutes','daily_windows','episode_ranges','caption_templates','hashtag_sets']
+CONFIG = ['buffer_brand_organic','pfm_privacy','target_tiktok_channel_id','cover','thumbnail_offset_ms','target_tiktok_channel','buffer_organization_name','timezone','max_queue_posts','watch_interval_minutes','daily_windows','episode_ranges','caption_templates','hashtag_sets']
 MEDIA = bot.VIDEO_EXTS | {'.mkv','.avi','.m4v'}
 def run(args,timeout=15):
     return subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW,timeout=timeout,check=True).stdout
@@ -67,6 +70,9 @@ class Core:
         self.paths={}
         self.chosen=set()
         self.library={}
+        self.removed_clips=deque(maxlen=50)
+        self.batch_path=home/'last-split.json'
+        self.cleanup_plan=None
         self.stop=threading.Event()
         self.recovery=background.WatchRecovery(home,self.store)
         self.watch_queue=None
@@ -122,7 +128,8 @@ class Core:
             while not self.cleanup_stop.is_set():
                 if (self.root/'.env').is_file():
                     try:
-                        r2_cleanup.run_automatic(self.root, self.r2_client())
+                        if credential_store.load_env(self.root/'.env').get('R2_ENDPOINT'):
+                            r2_cleanup.run_automatic(self.root, self.r2_client())
                     except Exception as exc:
                         self.log('R2 · проверка недоступна · ' + type(exc).__name__)
                 if self.cleanup_stop.wait(1800):
@@ -138,6 +145,13 @@ class Core:
             raise ValueError('Сначала сохрани настройки R2')
         return bot.R2Client(*(values[k] for k in KEYS[1:]))
 
+    def latest_parts(self):
+        try:
+            data=json.loads(self.batch_path.read_text('utf8'))
+            return set(data) if isinstance(data,list) and all(isinstance(k,str) for k in data) else set()
+        except (ValueError,OSError):
+            return set()
+
     def snapshot(self):
         with self.lock:
             profiles=[]
@@ -150,33 +164,41 @@ class Core:
                     archived.append(dict(id=p.id,name=p.name))
                     continue
                 cfg=bot.load_json(p.root/'config.json',{})
-                folder=self.folders(p)[0]
-                folder.mkdir(parents=True,exist_ok=True)
-                videos=bot.list_videos(folder,include_originals=True)
+                problem=''
+                try:
+                    folder=self.folders(p)[0]
+                    folder.mkdir(parents=True,exist_ok=True)
+                    videos=bot.list_videos(folder,include_originals=True)
+                except (OSError,ValueError) as exc:
+                    videos=[]
+                    problem='Проверь папку очереди · '+str(exc)
                 records=bot.load_json(p.root/'state.json',{}).get('items',{})
                 scheduled=0
                 for part,row in records.items():
                     state=row.get('status','')
-                    scheduled+=int(state=='scheduled')
+                    scheduled+=int(state in ('scheduled','sending'))
                     history.append(dict(pid=p.id,part=part,name=row.get('filename',''),state=state,
                         date=row.get('sent_at') or row.get('due_at') or '',caption=row.get('caption',''),post=row.get('buffer_post_id','')))
-                profiles.append(dict(id=p.id,name=p.name,buffer=cfg.get('buffer_id','main'),channel=cfg.get('target_tiktok_channel',''),count=len(videos),scheduled=scheduled,limit=cfg.get('max_queue_posts',10)))
+                profiles.append(dict(id=p.id,name=p.name,remote=bot.queue_sample(p.root,cfg),folderError=problem,buffer=cfg.get('buffer_id','main'),channel=cfg.get('target_tiktok_channel',''),count=len(videos),scheduled=scheduled,limit=cfg.get('max_queue_posts',10)))
                 if selected.id==p.id:
                     config={k:cfg.get(k) for k in CONFIG}
+                    paused = self.review.paused(p.id)
                     for n,path in videos:
                         if path.is_symlink(): continue
-                        try: ready.append(dict(**self.register(path),part=video_number(path)))
+                        try:
+                            held = path in paused and paused[path] == self.review.revision(path)
+                            ready.append(dict(**self.register(path),part=video_number(path),paused=held))
                         except FileNotFoundError: pass
             reviews=[dict(id=r.id,pid=r.profile_id,name=r.filename,date=r.due_at.isoformat(),caption=r.caption,channel=r.channel) for r in self.review.list()]
             history.sort(key=lambda h:h['date'],reverse=True)
             keys=credential_store.load_env(self.root/'.env') if (self.root/'.env').exists() else {}
             buffers = credential_store.buffer_names(keys)
             for profile in profiles:
-                profile['bufferName'] = buffers.get(profile['buffer'], 'Подключение недоступно')
+                profile['bufferName'] = DIRECT[profile['buffer']].NAME if profile['buffer'] in DIRECT else buffers.get(profile['buffer'], 'Подключение недоступно')
             profiles.sort(key=lambda item: list(buffers).index(item['buffer']) if item['buffer'] in buffers else len(buffers))
-            return dict(buffers=buffers,profiles=profiles,archived=archived,selected=selected.id,cfg=config,queue=ready,history=history,reviews=reviews,approval=self.review.enabled(),
-                keys={k:bool(keys.get(k)) for k in KEYS},library=list(self.library.values()),watch=self.watching,report=self.report.get(selected.id),
-                exports=[self.register(p) for n,p in bot.list_videos(self.out)],autoDraft=self.auto_edit.checkpoint.exists(),resume=(self.home/'cut.json').exists())
+            return dict(zernioKey=bool(keys.get('ZERNIO_API_KEY')),pfmKey=bool(keys.get("POSTFORME_API_KEY")),buffers=buffers,profiles=profiles,archived=archived,selected=selected.id,cfg=config,queue=ready,history=history,reviews=reviews,approval=self.review.enabled(),
+                keys={k:bool(keys.get(k)) for k in KEYS},library=list(self.library.values()),canRestoreClip=bool(self.removed_clips),watch=self.watching,report=self.report.get(selected.id),
+                latestParts=sorted(self.latest_parts()),exports=[self.register(p) for n,p in bot.list_videos(self.out) if not p.is_symlink()],autoDraft=self.auto_edit.checkpoint.exists() or (self.home/'auto-projects').is_dir(),resume=(self.home/'cut.json').exists())
     def ingest(self,paths,target,pid):
         dest=self.folders(self.store.get(pid))[0]
         accepted=[]
@@ -288,13 +310,21 @@ class Core:
             opts = covers.settings(d['cover'])
             video = self.paths[d['video']] if d.get('video') else None
             return covers.preview(p.root, cfg, opts, d.get('number'), video)
+        if cmd=='workRecovery':
+            if self.jobs.locked():raise ValueError('Дождись завершения текущей задачи')
+            return work_recovery.interrupted(self)
+        if cmd=='restoreSource':return work_recovery.restore_source(self,d['id'])
+        if cmd=='flowPreflight':return self.montage.preflight(d)
         if cmd=='flowSave':
             return self.auto_edit.save(d['state'])
+        if cmd=='flowRelink':return self.auto_edit.relink(d['key'],d.get('replacements'))
+        if cmd=='flowRecover':return self.auto_edit.recover_output(d['key'])
         if cmd=='flowLoad':
-            return self.auto_edit.load()
+            return self.auto_edit.load(d.get('key'))
+        if cmd=='flowProjects':return self.auto_edit.projects()
         if cmd=='flowFolder':
             target=Path(d['target']).resolve()
-            if not target.is_dir() or (target not in self.chosen and target != self.auto_edit.completed_folder()):
+            if not target.is_dir() or (target not in self.chosen and target != self.auto_edit.completed_folder(d.get('key'))):
                 raise ValueError('Папка с частями недоступна')
             os.startfile(str(target))
             return
@@ -310,19 +340,55 @@ class Core:
         if cmd=='select':
             with self.lock:self.store.select(pid)
             return
-        if cmd=='forget':
-            self.library.pop(d['id'],None)
-            return
+        if cmd in ('forget','restoreClip'):
+            with self.lock:
+                if self.jobs.locked():
+                    raise ValueError('Дождись завершения текущей задачи')
+                if cmd=='forget':
+                    key=d['id']
+                    if key not in self.library:return False
+                    self.removed_clips=deque((pair for pair in self.removed_clips if pair[1]!=key),maxlen=50)
+                    self.removed_clips.append((list(self.library).index(key),key))
+                    self.library.pop(key)
+                    return True
+                if not self.removed_clips:raise ValueError('Нет файлов для восстановления')
+                index,key=self.removed_clips.pop()
+                if key not in self.library:
+                    try:
+                        row=self.register(self.paths[key])
+                        if row['id']!=key:raise ValueError('Файл изменился. Добавь его заново.')
+                    except OSError as exc:
+                        raise ValueError('Файл не найден или нет доступа. Добавь его заново.') from exc
+                    items=list(self.library.items())
+                    items.insert(index,(key,row))
+                    self.library=dict(items)
+                return key
+        if cmd=='zernioOptions':
+            cfg=bot.load_json(p.root/'config.json',{})
+            if cfg.get('buffer_id')!='zernio':raise ValueError('Выбери профиль Zernio')
+            return zernio.Client(credential_store.load_env(self.root/'.env')).options(cfg.get('target_tiktok_channel_id'))
         if cmd=='approval':
             self.review.set_enabled(bool(d['value']))
             return
         if cmd.startswith('mx'):return self.montage.simple(cmd,d)
         if cmd in ('guide','draft','spell','tools'):return self.features.simple(cmd,d)
+        if cmd=='diagnostics':return maintenance.report(self)
+        if cmd=='storage':return maintenance.storage(self)
+        if cmd=='cacheFolder':
+            folder=maintenance.archive_folder(self,self.home/maintenance.ARCHIVE)
+            if not folder.is_dir():raise ValueError('Архив кэша пуст')
+            os.startfile(str(folder))
+            return
         if cmd=='watch':
             ids=d.get('restore') or ([q.id for q in self.store.list(active_only=True)] if d.get('all') else [pid])
+            if d.get('all') and 'include' in d:
+                requested=d['include']
+                if not requested or not set(requested).issubset(ids):
+                    raise ValueError('Список аккаунтов изменился. Проверь WATCH заново.')
+                ids=[key for key in ids if key in requested]
             with self.lock:
                 if self.watching or self.jobs.locked():raise ValueError('Другая задача уже выполняется')
-                if not (self.root/'.env').exists():raise ValueError('Сначала настрой Buffer и R2')
+                if not (self.root/'.env').exists():raise ValueError('Сначала настрой сервис публикации')
                 for key in ids:
                     account=self.store.get(key)
                     if not bot.load_json(account.root/'config.json',{}).get('target_tiktok_channel'):
@@ -332,11 +398,6 @@ class Core:
                 self.watch_queue=Queue()
             try:
                 group=portfolio.WatchGroup(ids,self.recovery.save,restore=self.recovery.restore if d.get('restore') else None)
-                try:
-                    used = self.r2_client().check_space()
-                    self.log(f'R2 · занято {used / 1e9:.3f} из 10 ГБ')
-                except (ValueError, bot.StorageError) as exc:
-                    self.log('⚠ ' + str(exc))
                 portfolio.watch_profiles(self.root,ids,self.stop,review_requests=self.watch_queue,group=group)
             finally:
                 with self.lock:
@@ -345,7 +406,7 @@ class Core:
                     self.watch_queue=None
             return
         with self.lock:
-            if self.watching and cmd not in ('r2Usage','r2Preview','r2Clean','review','approve','remove','split','speech','srt','burn','trim','analyze','transfer','renderMontage','flowReview'):
+            if self.watching and cmd not in ('r2Usage','r2Preview','r2Clean','review','approve','remove','split','speech','srt','burn','trim','analyze','moments','transfer','renderMontage','flowReview'):
                 raise ValueError('Останови WATCH перед изменением параметров или ручной отправкой')
             if not self.jobs.acquire(False):raise ValueError('Дождись завершения текущей задачи')
             requests=self.watch_queue
@@ -356,13 +417,17 @@ class Core:
                 requests.put(factory(response.put))
             error=response.get()
             if error:raise ValueError(error)
+        marker=None
         try:
-            if cmd in ('check','plan','fill','sync','stats','approve'):
-                if not (self.root/'.env').exists():raise ValueError('Сначала настрой Buffer и R2 в «Подключениях»')
+            if cmd in ('cacheArchive','cacheRestore'):
+                return maintenance.move_cache(self,d['token'],cmd=='cacheRestore')
+            marker=work_recovery.begin(self,cmd,d)
+            if cmd in ('check','plan','fill','sync','stats','approve','queueStatus'):
+                if not (self.root/'.env').exists():raise ValueError('Сначала настрой сервис публикации в «Подключениях»')
                 if not bot.load_json(p.root/'config.json',{}).get('target_tiktok_channel'):raise ValueError('Укажи канал TikTok в «Аккаунтах»')
             self.status='Выполняется…'
             self.progress=0
-            if cmd in ('check','plan','fill','sync'):
+            if cmd in ('check','plan','fill','sync','queueStatus'):
                 error=portfolio.run_profiles(self.root,[pid],cmd,require_review=self.review.enabled())[pid]
                 if error: raise ValueError(error)
             elif cmd=='configure':
@@ -388,10 +453,15 @@ class Core:
                 ids=[q.id for q in self.store.list(active_only=True)] if d.get('all') else [pid]
                 if sorted(ids)!=sorted(d['ids']):raise ValueError('Список аккаунтов изменился')
                 folders=portfolio.scheduled_folders(self.store,ids)
-                locations={key:str(path) for key,path in folders.items()}
-                if cmd=='scheduledPreview':return locations
-                if locations!=d.get('locations'):raise ValueError('Папки изменились. Повтори очистку')
-                return portfolio.clear_scheduled_files(self.root,folders)
+                if cmd=='scheduledPreview':
+                    plan=portfolio.scheduled_plan(self.store,folders)
+                    token=uuid.uuid4().hex
+                    self.cleanup_plan=(token,folders,plan)
+                    return dict(token=token,files=[dict(name=str(path),size=meta[0][2]) for path,meta in plan.items()])
+                saved,self.cleanup_plan=self.cleanup_plan,None
+                if not saved or saved[:2]!=(d.get('locations',{}).get('token'),folders):
+                    raise ValueError('Повтори предпросмотр очистки')
+                return portfolio.clear_scheduled_files(self.root,folders,saved[2])
             elif cmd=='restoreParts':
                 parts = []
                 for value in d['parts']:
@@ -418,16 +488,19 @@ class Core:
                     if due.replace(fold=1).utcoffset()!=due.utcoffset():raise ValueError('При переводе часов это время встречается дважды. Выбери другой час.')
                 if due<=datetime.now(timezone.utc):raise ValueError('Выбери будущее время')
                 args=(pid,d['id'],d['caption'],due)
-                if fn and requests is not None:send_request(lambda done:ApprovalRequest(*args,done))
-                elif fn:fn(self.root,*args)
+                if fn and requests is not None:send_request(lambda done:ApprovalRequest(*args,done,consent=d.get('consent')))
+                elif fn:fn(self.root,*args,consent=d.get('consent'))
                 else:self.review.save(*args)
             elif cmd=='assignSeries':
                 return self.assign_series(p,d['ids'],d['code'])
             elif cmd=='remove':
+                mode = d.get('mode', 'archive')
+                if mode == 'ready' and requests is not None:
+                    raise ValueError('Останови WATCH, чтобы вернуть видео в очередь.')
                 for key in d['ids']:
                     path=self.paths[key]
                     if path.parent!=self.folders(p)[0] or key!=self.register(path)['id']:raise ValueError('Обнови очередь')
-                    target=portfolio.ReadyRemoval(pid,path.name,path.parent,portfolio.ready_file_identity(path))
+                    target=portfolio.ReadyRemoval(pid,path.name,path.parent,portfolio.ready_file_identity(path),mode=mode)
                     if requests is not None:send_request(lambda done:portfolio.RemovalRequest(target,done))
                     else:portfolio.remove_ready_video(self.root,target)
             elif cmd in ('r2Preview', 'r2Clean'):
@@ -440,6 +513,23 @@ class Core:
             elif cmd=='r2Usage':
                 client = self.r2_client()
                 return dict(used=client.usage(), limit=client.limit)
+            elif cmd in ('pfmKey','zernioKey'):
+                provider='zernio' if cmd=='zernioKey' else 'pfm'
+                module=DIRECT[provider]
+                path=self.root/'.env'
+                values=credential_store.load_env(path) if path.exists() else {}
+                key=d.get('token','').strip()
+                if not key or any(x.isspace() for x in key):
+                    raise ValueError('Введи API-ключ '+module.NAME)
+                values['ZERNIO_API_KEY' if provider=='zernio' else 'POSTFORME_API_KEY']=key
+                channels=module.Client(values).channels()
+                available={row['id'] for row in channels}
+                for profile in self.store.list(active_only=True):
+                    cfg=bot.load_json(profile.root/'config.json',{})
+                    if cfg.get('buffer_id')==provider and cfg.get('target_tiktok_channel_id') not in available:
+                        raise ValueError('Новый ключ не видит канал профиля '+profile.name+'. Прежний ключ сохранён.')
+                credential_store.write_env(path,values)
+                return len(channels)
             elif cmd in ('bufferSave', 'bufferRemove'):
                 path = self.root/'.env'
                 values = credential_store.load_env(path) if path.exists() else {}
@@ -473,19 +563,46 @@ class Core:
                 names = credential_store.buffer_names(credential_store.load_env(path) if path.exists() else {})
                 cfg = bot.load_json(p.root/'config.json',{})
                 connection = d.get('buffer', cfg.get('buffer_id','main'))
-                if connection not in names:
-                    raise ValueError('Выбери доступный Buffer')
+                cid=''
+                privacy=d.get('privacy') if connection=='pfm' else None
+                if connection in DIRECT:
+                    module=DIRECT[connection]
+                    if connection=='pfm' and d.get('privacy') not in postforme.PRIVACY:
+                        raise ValueError('Выбери видимость видео')
+                    if not path.exists():raise ValueError('Сохрани ключ '+module.NAME+' в «Подключениях»')
+                    channels=module.Client(credential_store.load_env(path)).channels()
+                    match=next((r for r in channels if r['id']==d.get('cid')),None)
+                    if not match: raise ValueError('Выбери подключённый канал заново')
+                    cid=match['id']
+                    d=dict(d,channel=match['name'],org=module.NAME)
+                elif connection not in names:
+                    raise ValueError('Выбери доступный сервис')
                 if cmd=='new':
-                    account = self.store.create(d['name'],channel_name=d['channel'],org_name=d['org'],buffer_id=connection)
+                    account = self.store.create(d['name'],channel_name=d['channel'],org_name=d['org'],channel_id=cid,buffer_id=connection,privacy=privacy,brand_organic=d.get('brandOrganic'))
                     self.store.select(account.id)
                     return
                 if not d['name'].strip():raise ValueError('Введи название')
                 if len(d['name'].strip())>70 or any(q.id!=pid and q.name.casefold()==d['name'].strip().casefold() for q in self.store.list()):raise ValueError('Проверь длину или уникальность названия')
                 cfg=bot.load_json(p.root/'config.json',{})
-                if connection != cfg.get('buffer_id','main') and self.review.list(pid):
+                if connection not in DIRECT and connection==cfg.get('buffer_id','main'):
+                    cid=cfg.get('target_tiktok_channel_id','') if d['channel']==cfg.get('target_tiktok_channel') and d['org']==cfg.get('buffer_organization_name') else ''
+                if (connection != cfg.get('buffer_id','main') or cid!=cfg.get('target_tiktok_channel_id','') or d['channel']!=cfg.get('target_tiktok_channel','') or (connection=='pfm' and d.get('privacy')!=cfg.get('pfm_privacy'))) and self.review.list(pid):
                     raise ValueError('Сначала заверши одобрение роликов этого профиля')
-                if connection != cfg.get('buffer_id','main') or d['channel']!=cfg.get('target_tiktok_channel','') or d['org']!=cfg.get('buffer_organization_name',''):
-                    self.store.save_channel(pid,channel_name=d['channel'],org_name=d['org'],channel_id='',org_id='',buffer_id=connection)
+                if cfg.get('buffer_id') in DIRECT and connection not in DIRECT:
+                    import tiktok_buffer
+                    matches=[x for x in tiktok_buffer.list_buffer_accounts(path,connection)
+                             if x.organization_name==d['org'] and d['channel'].casefold().lstrip('@') in
+                             {x.username.casefold().lstrip('@'),x.display_name.casefold().lstrip('@')}]
+                    if len(matches)!=1: raise ValueError('Выбери канал Buffer из списка')
+                    cid=matches[0].channel_id
+                if (connection in DIRECT and (privacy!=cfg.get('pfm_privacy') or cid!=cfg.get('target_tiktok_channel_id'))) or connection != cfg.get('buffer_id','main') or d['channel']!=cfg.get('target_tiktok_channel','') or d['org']!=cfg.get('buffer_organization_name',''):
+                    self.store.save_channel(pid,channel_name=d['channel'],org_name=d['org'],channel_id=cid,org_id='',buffer_id=connection,privacy=privacy)
+                if 'brandOrganic' in d or connection in DIRECT:
+                    cfg = bot.load_json(p.root/'config.json',{})
+                    enabled = connection not in DIRECT and d.get('brandOrganic') is True
+                    if enabled != cfg.get('buffer_brand_organic',False):
+                        cfg['buffer_brand_organic'] = enabled
+                        _save(p.root/'config.json',cfg)
                 self.store.rename(pid,d['name'])
             elif cmd=='coverSave':
                 opts = covers.settings(d['cover'])
@@ -506,7 +623,13 @@ class Core:
                 if not all(values[k].startswith('https://') for k in ('R2_ENDPOINT','R2_PUBLIC_BASE_URL')):raise ValueError('Для R2 нужны адреса HTTPS')
                 credential_store.write_env(path,values)
             elif cmd=='transfer':
-                return self.ingest([self.paths[k] for k in d['ids'] if self.paths[k].parent==self.out],'queue',pid)
+                ids=list(dict.fromkeys(d['ids']))
+                if not ids or any(k not in self.paths or self.paths[k].parent!=self.out or self.paths[k].is_symlink() for k in ids):
+                    raise ValueError('Обнови список экспорта')
+                if set(ids)-self.latest_parts() and not d.get('confirmedOther'):
+                    raise ValueError('Подтверди файлы вне последней нарезки')
+                paths=[self.features.source(k) for k in ids]
+                return self.ingest(paths,'queue',pid)
             elif cmd=='flowReview':
                 self.cut=Cut(self)
                 self.progress=0
@@ -518,16 +641,37 @@ class Core:
                     if output not in self.chosen or not output.is_dir():
                         raise ValueError('Выбери папку для нарезки заново')
                 self.cut=Cut(self)
-                opts=dict(ffmpeg=FF,ffprobe=PROBE,videos=[str(self.paths[k]) for k in d['ids'] if k in self.library],
+                ids=[] if d.get('resume') else d['ids']
+                if any(k not in self.library for k in ids):
+                    raise ValueError('Список исходников изменился. Обнови медиатеку.')
+                opts=dict(ffmpeg=FF,ffprobe=PROBE,videos=[str(self.features.source(k)) for k in ids],
                     output=str(output),clip_duration=d['length'],start_part=d['start'],name_template=d['template'],
                     split_fast=d['fast'],keep_tail=True,x264_preset='veryfast',crf=18,split_banner_mode='none')
+                if d.get('flowKey'):opts['flowKey']=d['flowKey']
+                if d.get('resume') and d.get('token'):
+                    from split_recovery import SplitRecovery
+                    saved=SplitRecovery.load(self.home/'cut.json')
+                    if saved.data['id']!=d['token'] or saved.options.get('flowKey')!=d.get('flowKey'):
+                        raise ValueError('Задача нарезки изменилась. Открой восстановление заново.')
                 if not opts['videos'] and not d.get('resume'):raise ValueError('Выбери видео')
+                if 'moments' in d and not d.get('resume'):
+                    if len(opts['videos'])!=1:raise ValueError('Выбери одну серию')
+                    self.features.source(d['ids'][0])
+                    video_splitter.moment_segments(opts['videos'][0], self.info(d['ids'][0])['duration'],
+                                                   d['moments'], int(d['start']), d['template'])
+                    opts.update(moments=d['moments'],split_fast=False)
                 if not d.get("resume"):self.features.apply_banners(opts,d)
                 video_splitter.run_split(self.cut,opts,self.home/'cut.json',resume=d.get('resume',False))
                 result=self.cut.result
                 if result[0]=='fatal':raise ValueError(result[1])
                 if result[0]=='cancelled':raise ValueError('Нарезка остановлена')
                 if result[2]:raise ValueError('Есть ошибки нарезки. Проверь журнал')
+                _save(self.batch_path,[self.register(f)['id'] for f in self.cut.files if f.parent.resolve()==self.out.resolve()])
+                if d.get('resume') and d.get('token') and d.get('flowKey'):
+                    try:
+                        self.auto_edit.finish_split(d['flowKey'],saved,len(self.cut.files))
+                    except (ValueError,OSError,KeyError,TypeError) as exc:
+                        self.log('Части сохранены, но не удалось обновить проект · '+str(exc))
                 return len(self.cut.files)
             else:
                 owner=Cut(self)
@@ -535,11 +679,14 @@ class Core:
                     self.cut=owner
                     self.progress=0
                     return self.montage.render(d['project'],owner)
-                if cmd in ('trim','analyze','burn','speech','music'):self.cut=owner
+                if cmd in ('trim','analyze','burn','speech','music','moments'):self.cut=owner
                 return self.features.run(cmd,d,owner)
         finally:
             self.cut=None
             self.status=''
+            if marker:
+                try:marker.unlink(missing_ok=True)
+                except OSError:self.log('Не удалось снять отметку о прерванной задаче')
             self.jobs.release()
 
 

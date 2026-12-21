@@ -65,6 +65,31 @@ def _title_key(title):
     return ''.join(character for character in normalized if character.isalnum())
 
 
+def find_typed_anime(session, title, episode):
+    key = _title_key(title)
+    if key in _TV_ALIASES:
+        return _TV_ALIASES[key]
+    if re.search('[а-яёіїє]', title, re.I):
+        try:
+            response = session.get('https://shikimori.one/api/animes',
+                                   params={'search': title, 'limit': 12},
+                                   headers={'User-Agent': 'JetVideo Next (+https://github.com/DaniloAdmin/JetVideo)'},
+                                   timeout=(4, 8))
+            response.raise_for_status()
+            matches = {row['id'] for row in response.json()
+                       if row.get('kind') in ('tv','ona','ova')
+                       and (not row.get('episodes') or episode <= row['episodes'])
+                       and any(key == _title_key(name) for name in (row.get('russian'),row.get('name')) if name)}
+            if len(matches)==1:
+                return matches.pop()
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            pass
+    try:
+        return _find_anime(session, title, episode)
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        raise EpisodeTrimError('Каталоги не подтвердили название. Укажи точное название сезона или номер серии.') from None
+
+
 def _episode_parts(source):
     name = re.sub(r'\[[^\]]*\]', ' ', Path(source).stem).replace('_', ' ')
     match = EPISODE_NAME.match(' '.join(name.split()))
@@ -132,14 +157,17 @@ _TV_ALIASES = {_title_key(name): 14719 for name in (
     'Невероятные приключения ДжоДжо', 'JoJo no Kimyou na Bouken (TV)',
 )}
 
-def _catalog_intervals(session, source, duration, *, mal_id=None):
-    try:
-        title, season, number = _episode_parts(source)
-    except EpisodeTrimError:
-        stem = Path(source).stem.strip()
-        if not mal_id or not re.fullmatch(r'[0-9]{1,4}', stem) or int(stem) < 1:
-            raise
-        title, season, number = '', None, int(stem)
+def _catalog_intervals(session, source, duration, *, mal_id=None, episode_number=None, approximate=None):
+    if episode_number is not None:
+        title, season, number = '', None, episode_number
+    else:
+        try:
+            title, season, number = _episode_parts(source)
+        except EpisodeTrimError:
+            stem = Path(source).stem.strip()
+            if not mal_id or not re.fullmatch(r'[0-9]{1,4}', stem) or int(stem) < 1:
+                raise
+            title, season, number = '', None, int(stem)
     anime = mal_id
     if not anime and season in (None, 1) and number <= 26 and 1200 <= duration <= 1620:
         anime = _TV_ALIASES.get(_title_key(title))
@@ -150,12 +178,13 @@ def _catalog_intervals(session, source, duration, *, mal_id=None):
         service = 'AniSkip'
         response = session.get(f'https://api.aniskip.com/v2/skip-times/{anime}/{number}',
                                params=[('types', 'op'), ('types', 'ed'), ('types', 'recap'),
-                                       ('episodeLength', f'{duration:.3f}')], timeout=(4, 8))
+                                       ('episodeLength', '0' if approximate is not None else f'{duration:.3f}')], timeout=(4, 8))
         if response.status_code == 404:
             return {}
         response.raise_for_status()
         rows = response.json().get('results') or []
         matches = {'op': [], 'ed': [], 'recap': []}
+        rough = {'op': [], 'ed': []}
         for row in rows:
             kind = row.get('skipType')
             if kind not in matches:
@@ -163,8 +192,15 @@ def _catalog_intervals(session, source, duration, *, mal_id=None):
             media_length = float(row['episodeLength'])
             start, end = float(row['interval']['startTime']), float(row['interval']['endTime'])
             distance = abs(media_length - duration)
-            if distance <= 6 and _valid_interval(start, end, duration, kind):
-                matches[kind].append((distance, Interval(start, min(end, duration))))
+            if _valid_interval(start, end, duration, kind):
+                interval = Interval(start, min(end, duration))
+                if distance <= 6:
+                    matches[kind].append((distance, interval))
+                elif approximate is not None and kind in rough:
+                    rough[kind].append((distance, interval))
+        if approximate is not None:
+            approximate.update((kind, min(rows,key=lambda v:v[0])[1])
+                               for kind, rows in rough.items() if rows and not matches[kind])
     except EpisodeTrimError:
         raise
     except (requests.RequestException, ValueError, KeyError, AttributeError, TypeError) as exc:
@@ -278,7 +314,8 @@ def _reference_intro(session, ffmpeg, previous, media, duration):
 
 
 def analyse_episode(ffmpeg, ffprobe, source, cancel, other_sources=(), *,
-                    inspected_media=None, matches=None, compare_previous=True, session=None, mal_id=None, local_only=False):
+                    inspected_media=None, matches=None, compare_previous=True, session=None, mal_id=None, local_only=False,
+                    episode_number=None):
     from contextlib import nullcontext
 
     media, duration = inspected_media or _read_media(ffprobe, source)
@@ -299,8 +336,14 @@ def analyse_episode(ffmpeg, ffprobe, source, cancel, other_sources=(), *,
             if len(intervals) < 2 and not local_only and not cancel.is_set():
                 try:
                     options = {'mal_id': mal_id} if mal_id else {}
+                    rough = {}
+                    if episode_number is not None:
+                        options.update(episode_number=episode_number,approximate=rough)
                     candidates = _catalog_intervals(catalog, source, duration, **options)
-                    if not candidates:
+                    analysis.suggested.update((kind,span) for kind,span in rough.items() if kind not in intervals)
+                    if rough:
+                        analysis.notice = 'В AniSkip есть таймкоды другой версии серии. Проверь предложенные границы.'
+                    elif not candidates:
                         analysis.notice = tr('В AniSkip нет подходящей разметки для этой версии серии.')
                 except EpisodeTrimError as error:
                     analysis.notice = str(error)

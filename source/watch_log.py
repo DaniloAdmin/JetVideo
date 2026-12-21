@@ -13,7 +13,7 @@ _ERROR = re.compile(
     r'(?:critical |unexpected )?errors?|\w+(?:Error|Exception))(?=[: \t]|$)|'
     r'^(?:не удалось|не вдалося|could not|unable to|failed to)\b', re.I,
 )
-_QUEUE = re.compile(r'^(?:Buffer queue|очередь Buffer|черга Buffer|Buffer:\s*(?:очередь|черга|queue))\s*:', re.I)
+_QUEUE = re.compile(r'^(?:(?:Post for Me|Zernio) queue|Buffer queue|очередь Buffer|черга Buffer|Buffer:\s*(?:очередь|черга|queue))\s*:', re.I)
 _RATIO = re.compile(r'\b(\d+)\s*/\s*(\d+)\b')
 _FREE = re.compile(r'(?:свободно\s+|вільних місць:\s*)(\d+)|(\d+)(?=\s+slots? available)', re.I)
 _ROUTINE = re.compile(
@@ -22,7 +22,7 @@ _ROUTINE = re.compile(
     r'skipped filenames|если ты удалил посты|якщо (?:ти видалив дописи|ви видалили публікації)|'
     r'if you (?:deleted|removed) posts)\b', re.I,
 )
-_CONNECTION = re.compile(r'^(?:Buffer OK:|R2 OK:|R2: запис, публічне читання)', re.I)
+_CONNECTION = re.compile(r'^(?:(?:Buffer|Post for Me|Zernio) OK:|R2 OK:|R2: запис, публічне читання)', re.I)
 _CHECK_PASSED = re.compile(
     r'^(?:проверка завершена успешно|перевірку пройдено|check passed|сверка очереди завершена|'
     r'звірку черги завершено|queue check complete|проверка музыки завершена|'
@@ -32,7 +32,7 @@ _CHECK_PASSED = re.compile(
 _CHECK_RUNNING = re.compile(r'^(?:проверка музыки|перевірка музики|music check|checking music)\b', re.I)
 _PUBLISH_SUCCEEDED = re.compile(
     r'^(?:част[ьи]|частин[ауиі]|part)\s+\d+\s+(?:опубликована|опубліковано|published|'
-    r'добавлена в Buffer|додано до Buffer|added to Buffer)\b|'
+    r'добавлена в (?:Buffer|Post for Me|Zernio)|додано до Buffer|added to Buffer)\b|'
     r'^(?:видео загружено|відео завантажено|video uploaded|upload complete|'
     r'загружено в R2|завантажено в R2|uploaded to R2)\b', re.I,
 )
@@ -44,7 +44,7 @@ _FULL_FILE = re.compile(
 )
 _FILE = re.compile(r'(?<![\w.-])[\w.@()+-]+\.(?:mp4|mov|webm)\b', re.I)
 _CHANNEL = re.compile(r'(?<![\w@])@\w+(?:[.-]\w+)*')
-_BUFFER_TARGET = re.compile(r'^Buffer OK:\s*(.+?)\s+(?:->|→)\s+([^\r\n]+)', re.I)
+_BUFFER_TARGET = re.compile(r'^(?:Buffer|Post for Me|Zernio) OK:\s*(.+?)\s+(?:->|→)\s+([^\r\n]+)', re.I)
 _PART = re.compile(r'\b(?:част[ьи]|частин[ауиі]|part)\s+\d+\b', re.I)
 
 

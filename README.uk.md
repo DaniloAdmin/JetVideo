@@ -2,9 +2,20 @@
 
 [English](README.md) · [Українська](README.uk.md) · [Русский](README.ru.md)
 
-Монтуй вертикальні відео з лупами, субтитрами Whisper та обкладинками. Плануй публікації в TikTok через кілька підключень Buffer і оновлюй JetVideo Next прямо з програми.
+Монтуй вертикальні ролики із серій і фільмів, додавай субтитри Whisper та плануй публікації в TikTok через Buffer, Post for Me або Zernio.
 
-**[Завантажити Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/JetVideo-Setup.exe)** · [Портативний ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/JetVideo-Next-2.0.1-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.0.1/SHA256SUMS.txt)
+**[Завантажити Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/JetVideo-Setup.exe)** · [Портативний ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/JetVideo-Next-2.1.0-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/SHA256SUMS.txt)
+
+## Що нового у 2.1.0
+
+- Обирай сервіс для кожного акаунта й запускай спільний WATCH. Для Buffer потрібен Cloudflare R2. Post for Me та Zernio приймають відео напряму.
+- Переглядай ролики Zernio в одному вікні. Обирай видимість і підтверджуй кожну публікацію, поки завантажуються попередні. Тримай вікно відкритим до завершення. Після помилки перевір статус у Zernio.
+- WATCH чекає на завершення копіювання попередньої частини. Став відео на паузу в ready, скидай погодження або перенось файли до ready/removed.
+- Знаходь цікаві сцени локально, перевіряй титри й вставки у фільмах, уточнюй межі перед нарізкою. Для фільмів програма пропонує фрагменти до п’яти хвилин.
+- Шукай аніме за назвою та вказуй заголовки окремих серій. Фон, луп і субтитри можна пропустити. Перед монтажем програма перевіряє налаштування.
+- Відновлюй перервану роботу, скасовуй і повторюй зміни в редакторі. Оновлено довідку, діагностику R2 та вибір результатів нарізки. У Buffer можна позначати власний бренд для окремого акаунта.
+
+**Оновлення з 2.0.1.** Натисни на версію внизу вікна, завантаж оновлення, збережи роботу, зупини WATCH і підтвердь перезапуск. Профілі, моделі й налаштування збережуться. Для 2.0.0 скористайся Setup.
 
 ## Що нового у 2.0.1
 

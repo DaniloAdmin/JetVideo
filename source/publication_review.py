@@ -36,6 +36,7 @@ class ApprovalRequest:
     caption: str
     due_at: datetime
     callback: Callable[[str | None], None]
+    consent: dict | None = None
 
 
 def validate_review_fields(caption: str, due_at: datetime) -> tuple[str, datetime]:
@@ -79,6 +80,10 @@ class ReviewQueue:
                     ' filename TEXT NOT NULL, fingerprint TEXT NOT NULL, channel_id TEXT NOT NULL,'
                     ' channel TEXT NOT NULL, timezone TEXT NOT NULL, due_at TEXT NOT NULL, caption TEXT NOT NULL,'
                     ' UNIQUE(profile_id, part))'
+                )
+                connection.execute(
+                    'CREATE TABLE IF NOT EXISTS paused_ready (profile_id TEXT, path TEXT, revision TEXT,'
+                    ' PRIMARY KEY(profile_id, path))'
                 )
                 yield connection
         except (OSError, sqlite3.Error) as exc:
@@ -175,15 +180,32 @@ class ReviewQueue:
         with self._connect() as connection:
             connection.execute('DELETE FROM pending WHERE profile_id = ? AND id = ?', (profile_id, item_id))
 
-    @contextmanager
-    def discard_file(self, profile_id: str, filename: str):
-        """Roll back the draft removal if moving the ready file fails."""
+    @staticmethod
+    def revision(path: Path) -> str:
+        info = path.stat()
+        return f'{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}'
+
+    def paused(self, profile_id: str) -> dict[Path, str]:
         if not self.path.exists():
+            return {}
+        with self._connect() as connection:
+            rows = connection.execute('SELECT path, revision FROM paused_ready WHERE profile_id=?', (profile_id,))
+            return {Path(path): revision for path, revision in rows}
+
+    @contextmanager
+    def discard_file(self, profile_id: str, filename: str, *, path=None, pause=False):
+        """Roll back the draft removal if moving the ready file fails."""
+        if not self.path.exists() and not pause:
             yield
             return
         # Use the same platform filename semantics as the ready directory.
         with self._connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
+            if path is not None:
+                key = (profile_id, str(path).lower())
+                connection.execute('DELETE FROM paused_ready WHERE profile_id=? AND path=?', key)
+                if pause:
+                    connection.execute('INSERT INTO paused_ready VALUES (?,?,?)', (*key, self.revision(path)))
             rows = connection.execute('SELECT id, filename FROM pending WHERE profile_id = ?', (profile_id,))
             matches = [(profile_id, item_id) for item_id, name in rows if Path(name) == Path(filename)]
             connection.executemany('DELETE FROM pending WHERE profile_id = ? AND id = ?', matches)

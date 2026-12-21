@@ -40,7 +40,7 @@ def _signature(profile):
     config = _read(profile.root / 'config.json')
     if not config or not (profile.root / 'state.json').is_file():
         return None
-    keys = ('target_tiktok_channel_id', 'target_tiktok_channel', 'buffer_organization_id',
+    keys = ('buffer_id','pfm_privacy','target_tiktok_channel_id', 'target_tiktok_channel', 'buffer_organization_id',
             'buffer_organization_name', 'videos_folder', 'scheduled_folder', 'posted_folder')
     return hashlib.sha256(json.dumps([str(profile.root), *[config.get(key) for key in keys]]).encode()).hexdigest()
 

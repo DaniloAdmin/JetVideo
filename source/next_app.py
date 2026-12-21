@@ -4,7 +4,7 @@ from watch_log import parse_watch_event
 import webview, threading, mimetypes, re, secrets, json, os, sys, ctypes
 from pathlib import Path
 from process_lock import exclusive_workspace
-import updater
+import updater, maintenance
 
 class Local(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
@@ -84,7 +84,7 @@ class Bridge:
                 ret=True
             elif cmd=='poll':ret=dict(lines=list(c.lines),status=c.status or ('WATCH · '+str(len(c.watching)) if c.watching else ''),progress=c.progress,watch=c.watching,cut=bool(c.cut))
             elif cmd=='links':
-                addresses={'JetVideo':'https://go.jetvideo.workers.dev/','Cloudflare R2':'https://dash.cloudflare.com/','Buffer':'https://publish.buffer.com/channels','TikTok':'https://www.tiktok.com/tiktokstudio/content'}
+                addresses={'Zernio':'https://zernio.com/','Post for Me':'https://www.postforme.dev/','JetVideo':'https://go.jetvideo.workers.dev/','Cloudflare R2':'https://dash.cloudflare.com/','Buffer':'https://publish.buffer.com/channels','TikTok':'https://www.tiktok.com/tiktokstudio/content'}
                 os.startfile(addresses[data['name']])
                 ret=True
             elif cmd=='events':
@@ -145,8 +145,10 @@ class Bridge:
                 paths=self._window.create_file_dialog(webview.FileDialog.FOLDER)
                 ret=c.ingest(sorted(Path(paths[0]).iterdir()) if paths else [],'editor',data['pid'])
             else:ret=c.task(cmd,data)
+            maintenance.record(c,cmd)
             return {'value':ret}
         except Exception as exc:
+            maintenance.record(c,cmd,exc)
             msg=bot.redact(str(exc)) if cmd!='keys' else 'Проверь все ключи и адреса HTTPS'
             c.log('Ошибка · '+msg)
             return {'error':msg or type(exc).__name__}
@@ -271,6 +273,16 @@ def launch(c,test=None):
                 api._updates.restart=False
                 post_notice("Заверши задачу перед обновлением.")
                 return False
+            from System.Windows.Forms import MessageBox, MessageBoxButtons, MessageBoxIcon, DialogResult, MessageBoxDefaultButton
+            answer=MessageBox.Show(w.native,
+                'Да — свернуть в трей и продолжить.\nНет — остановить задачи и WATCH.\nОтмена — оставить окно открытым.',
+                'JetVideo · задачи ещё выполняются',MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Question,MessageBoxDefaultButton.Button3)
+            if answer==DialogResult.Yes and tray:
+                tray.Visible=True
+                threading.Timer(.1,w.hide).start()
+            if answer!=DialogResult.No:
+                return False
             c.stop.set()
             if c.cut:c.cut.cancel_event.set()
             post_notice("Завершаем задачу. Закрой окно после остановки.")
@@ -294,3 +306,5 @@ if __name__=='__main__':
         with exclusive_workspace(home/'next-instance'):launch(Core(home))
     except Exception as exc:
         ctypes.windll.user32.MessageBoxW(None,str(exc),'JetVideo Next',16)
+
+

@@ -33,15 +33,31 @@ function mxStore(){
  clearTimeout(mxSaveTimer)
  if(!mx)return
  const project=structuredClone(mx)
- mxSaving=mxSaving.then(()=>api('mxSave',{project})).catch(error)
- return mxSaving
+ const history=structuredClone({undo:mxUndo,redo:mxRedo,role:mxRole,pos:mxPos})
+ const pending=mxSaving.catch(()=>{}).then(()=>api('mxSave',{project,history}))
+ mxSaving=pending
+ pending.catch(error)
+ return pending
 }
 function mxDirty(){
  clearTimeout(mxSaveTimer)
- mxSaveTimer=setTimeout(mxStore,220)
+ mxButtons()
+ mxSaveTimer=setTimeout(mxStore,180)
+}
+function mxButtons(){
+ for(const [name,list] of [['Undo',mxUndo],['Redo',mxRedo]]){
+  const btn=$('[data-act="mx'+name+'"]')
+  if(btn){
+   btn.disabled=!list.length
+   btn.title=(name==='Undo'?'Отменить · Ctrl+Z':'Повторить · Ctrl+Y')+' · '+list.length
+  }
+ }
+}
+function mxSnapshot(){
+ return {project:structuredClone(mx),pos:mxPos,role:mxRole}
 }
 function mxMark(){
- mxUndo.push(JSON.stringify(mx));if(mxUndo.length>50)mxUndo.shift()
+ mxUndo.push(mxSnapshot());if(mxUndo.length>50)mxUndo.shift()
  mxRedo.length=0
 }
 function mxLeave(){
@@ -51,6 +67,10 @@ async function mxInit(){
  if(mx)return
  if(!mxLoadJob)mxLoadJob=api('mxLoad').then(data=>{
   mx=data?.project||mxTemplate()
+  const state=data?.history||{}
+  mxUndo.push(...(state.undo||[]).slice(-50));mxRedo.push(...(state.redo||[]).slice(-50))
+  mxPos=state.pos||0;mxRole=state.role||'main'
+  if(data?.backup)toast('Проект восстановлен из предыдущей копии')
   data?.items.forEach(m=>mxMedia.set(m.id,m))
   if(data?.missing.length)toast('Нужно заменить файлы • '+data.missing.join(', '))
  }).finally(()=>mxLoadJob=null)
@@ -108,7 +128,7 @@ function mxDraw(){
   </div>`
  $('#mxStyle').value=mx.mode
  $('#mxStyle').onchange=e=>mxAction('mxLayout',e.target.value).catch(err=>{error(err);$('#mxStyle').value=mx.mode})
- mxPanels();mxStage();mxTracks();mxSync(true);icons()
+ mxPanels();mxStage();mxTracks();mxSync(true);mxButtons();icons()
 }
 async function generateBalls(layer){
  const {media,order}=await api('mxBalls',{previous:layer.ballOrder})
@@ -169,7 +189,8 @@ function mxInspect(){
  }
  const panel=$('#mxInspect')
  panel.innerHTML=html
- panel.onfocusin=e=>{if(e.target.dataset.mx)mxMark()}
+ let editing=null
+ panel.onfocusout=()=>{editing=null}
  panel.oninput=e=>{
   const el=e.target,k=el.dataset.mx
   if(!k)return
@@ -179,6 +200,10 @@ function mxInspect(){
    v=+v
    if(['w','h'].includes(k))v=Math.round(v/2)*2
   }
+  const before=['start','end','season','episode'].includes(k)?c[k]:l[k]
+  if(before===v)return
+  if((k==='start'&&v>c.end-1/60)||(k==='end'&&v<c.start+1/60))return
+  if(editing!==el){mxMark();editing=el}
   mxPause()
   if(['start','end'].includes(k)){
    if(k==='start'?v>c.end-1/60:v<c.start+1/60)return
@@ -191,6 +216,7 @@ function mxInspect(){
   clearTimeout(mxTextTimer);mxTextTimer=setTimeout(mxText,100)
  }
  panel.onchange=e=>{
+  editing=null
   const el=e.target,k=el.dataset.mx
   if(el.type==='number')el.value=+(Number(['start','end'].includes(k)?c[k]:l[k]).toFixed(4))
  }
@@ -375,6 +401,7 @@ function mxClips(items,spans=[],base=0){
 }
 function mxDrop(items,role='auto'){
  if(page!=='montage'||!items.length)return
+ if(mxExporting)return toast('Дождись завершения экспорта')
  if(!mx)return mxInit().then(()=>mxDrop(items,role)).catch(error)
  mxPause()
  items.forEach(m=>mxMedia.set(m.id,m))
@@ -408,6 +435,7 @@ function mxDrop(items,role='auto'){
  mxDraw();mxDirty()
 }
 async function mxAction(a,k){
+ if(mxExporting)return toast('Дождись завершения экспорта')
  if(['mxUse','mxRanges'].includes(a)){
   if(busyOp)throw Error('Дождись завершения анализа')
   await mxInit()
@@ -449,7 +477,10 @@ async function mxAction(a,k){
  case 'mxUndo':case 'mxRedo':{
   const [from,to]=a==='mxUndo'?[mxUndo,mxRedo]:[mxRedo,mxUndo]
   if(!from.length)return
-  to.push(JSON.stringify(mx));mx=JSON.parse(from.pop());break
+  to.push(mxSnapshot())
+  const state=from.pop()
+  mx=state.project;mxPos=state.pos;mxRole=state.role
+  break
  }
  case 'mxReset':
   if(!confirm('Очистить проект? Исходные файлы и сохранённый пресет останутся.'))return
@@ -527,12 +558,13 @@ async function mxAction(a,k){
    project.sample=true
   }
   mxExporting=true
+  main.inert=true
   try{
    await mxStore()
    const f=await api('renderMontage',{project})
    if(page!=='montage'||drawer.open)return toast('Готово в папке «Экспорт» • '+f.name)
    modal('Монтаж готов',`<p>${esc(f.name)} · ${size(f.size)}</p><small>Файл в папке «Экспорт» и медиатеке. Можно продолжить обработку.</small><div class="row">${b('mxResult','captions','К субтитрам','primary','s'+f.id)+b('mxResult','scissors','К нарезке','','c'+f.id)}</div>`)
-  }finally{mxExporting=false;const btn=$('[data-act="mxExport"]');if(btn)btn.innerHTML=ic('upload')+'Экспорт';icons()}
+  }finally{main.inert=false;mxExporting=false;const btn=$('[data-act="mxExport"]');if(btn)btn.innerHTML=ic('upload')+'Экспорт';icons()}
   return
  }
  default:return
@@ -540,7 +572,8 @@ async function mxAction(a,k){
  mxDraw();mxDirty()
 }
 function mxKey(e){
- const a=({Space:'Play',Delete:'Remove',KeyZ:e.ctrlKey?'Undo':'',KeyY:e.ctrlKey?'Redo':'',KeyB:e.ctrlKey?'Split':''})[e.code]
+ const a=({Space:'Play',Delete:'Remove',KeyZ:e.ctrlKey?(e.shiftKey?'Redo':'Undo'):'',KeyY:e.ctrlKey?'Redo':'',KeyB:e.ctrlKey?'Split':''})[e.code]
+ if(e.repeat&&a==='Remove')return
  if(a){e.preventDefault();mxAction('mx'+a).catch(error)}
  if(['ArrowLeft','ArrowRight'].includes(e.code)){
   e.preventDefault();mxPause();mxSeek(mxPos+(e.code==='ArrowLeft'?-1:1)*(e.shiftKey?5:1/60))

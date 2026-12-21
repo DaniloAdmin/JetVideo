@@ -1,4 +1,6 @@
 """Local, non-destructive portrait montage. All positions are output pixels."""
+from work_recovery import read_project, save_project
+from recovery_files import write_checkpoint, sync_file
 import hashlib
 import random
 import json
@@ -191,7 +193,10 @@ class Montage:
             files = sorted((v for v in p.iterdir() if v.suffix.lower() in MEDIA and v.is_file()),
                            key=lambda f:[int(i) if i.isdigit() else i.lower() for i in re.split(r'(\d+)',f.name)]) if p.is_dir() else [p]
             for f in files:
-                result.append(self.inspect(f))
+                try:
+                    result.append(self.inspect(f))
+                except (OSError,sp.SubprocessError,ValueError) as exc:
+                    raise ValueError('Не удалось прочитать файл · '+f.name+' · проверь доступ и формат файла') from exc
         return result
 
     def proxy(self, key):
@@ -216,20 +221,27 @@ class Montage:
             finally:
                 tmp.unlink(missing_ok=True)
 
-    def save(self,project,slot='current'):
+    def save(self,project,slot='current',history=None):
         dest = self.root/('preset.json' if slot=='preset' else 'project.json')
         with self.lock:
             keys = {i['id'] for i in project['clips']} | {v['id'] for v in project['layers'].values() if v.get('id')}
-            paths = {k:str(self.c.paths[k]) for k in keys if k in self.info}
-            tmp = dest.with_suffix('.tmp')
-            tmp.write_text(json.dumps(dict(project=project,paths=paths),ensure_ascii=False,indent=2),'utf-8')
-            tmp.replace(dest)
+            history=history or {}
+            for stack in ('undo','redo'):
+                for entry in history.get(stack,[])[-50:]:
+                    old=entry['project']
+                    keys.update(i['id'] for i in old['clips'])
+                    keys.update(v['id'] for v in old['layers'].values() if v.get('id'))
+            paths={k:str(self.c.paths[k]) for k in keys if k in self.c.paths}
+            if dest.exists() and keys-paths.keys():
+                previous=read_project(dest,'project')[0]['paths']
+                paths.update({k:previous[k] for k in keys-paths.keys() if k in previous})
+            save_project(dest,dict(project=project,paths=paths,history=history),'project')
 
     def load(self,slot):
         file = self.root/('preset.json' if slot=='preset' else 'project.json')
-        if not file.exists():
+        if not file.exists() and not file.with_suffix('.bak').exists():
             return None
-        data=json.loads(file.read_text('utf-8-sig'))
+        data,backup=read_project(file,'project')
         items,missing=[],[]
         for key,path in data['paths'].items():
             try:
@@ -239,7 +251,7 @@ class Montage:
                 items.append(item)
             except (ValueError,OSError,sp.SubprocessError):
                 missing.append(Path(path).name)
-        return dict(project=data['project'],items=items,missing=missing)
+        return dict(project=data['project'],items=items,missing=missing,history=data.get('history',{}),backup=backup)
 
     def simple(self,cmd,d):
         if cmd=='mxBalls':
@@ -252,7 +264,7 @@ class Montage:
         if cmd=='mxLoad':
             return self.load(d.get('slot'))
         if cmd=='mxSave':
-            return self.save(d['project'],d.get('slot'))
+            return self.save(d['project'],d.get('slot'),d.get('history'))
         if cmd=='mxMedia':
             return self.add([self.c.paths[i] for i in d['ids'] if i in self.c.library])
         if cmd=='mxProxy':
@@ -268,8 +280,15 @@ class Montage:
         graph = [f'color=c=0x101321:s=1080x1920:r=60:d={duration:.8f},format=yuv420p[v0]']
         n = vid = 0
         mix=[]
+        episode_title = (clip.get('episodeTitle') or '').strip()[:200]
+        templated = any(layers[k]['visible'] and '{episode_title}' in layers[k]['text']
+                        for k in ('title','label') if k in layers)
         for role in project['order']:
             layer = layers[role]
+            if role == 'title' and episode_title and not templated:
+                layer = dict(layer, visible=True, text=episode_title)
+            elif role in ('title','label') and templated:
+                layer = dict(layer, text=layer['text'].replace('{episode_title}', episode_title).strip())
             if not layer['visible']:
                 continue
             text = role in ('title','label')
@@ -295,7 +314,12 @@ class Montage:
             args += ['-i',str(path)]
             if role!='music':
                 chain = f'[{n}:v:0]setpts=PTS-STARTPTS'
-                if not text:
+                x,y = [int(number(layer[k],-4000,4000)) for k in ('x','y')]
+                if role=='main' and layer.get('fit') is True:
+                    w,h = [int(number(layer[k],8,3840)) for k in ('w','h')]
+                    chain += f',scale={w}:{h}:flags=bicubic:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1'
+                    x,y = f'{x}+({w}-overlay_w)/2', f'{y}+({h}-overlay_h)/2'
+                elif not text:
                     w,h,sw,sh,dx,dy = geometry(item,layer)
                     if sw*sh>33000000:
                         raise ValueError('Слишком большой масштаб. Уменьши размер слоя или приближение.')
@@ -303,7 +327,6 @@ class Montage:
                 opacity = number(layer.get('opacity',100),0,100)
                 if opacity<100:
                     chain += f',format=rgba,colorchannelmixer=aa={opacity/100}'
-                x,y = [int(number(layer[k],-4000,4000)) for k in ('x','y')]
                 graph += [chain+f'[fg{n}]',f'[v{vid}][fg{n}]overlay=x={x}:y={y}:eof_action=repeat[v{vid+1}]']
                 vid+=1
             if not image and item['audio'] and not layer.get('mute'):
@@ -352,6 +375,103 @@ class Montage:
                 log.seek(0)
                 raise RuntimeError(log.read().decode('utf-8','replace')[-700:] or 'Ошибка кодирования видео')
 
+    def preflight(self,d):
+        # Read cached metadata only. No hardware selection or test encodes.
+        errors,warnings=[],[]
+        project=d.get('project')
+        seconds=0
+        for name,path in [('FFmpeg',self.ff),('FFprobe',self.probe)]:
+            if not Path(path).is_file():errors.append('Не найден '+name+' в папке tools')
+        for folder in (self.c.out,self.cache,self.root):
+            try:
+                with tempfile.TemporaryFile(dir=folder):pass
+            except OSError:
+                errors.append('Нет доступа для записи в папку '+folder.name)
+        ids=d.get('ids',[])
+        checked=set()
+        def check(key,kind):
+            item=self.info.get(key)
+            if not item or item.get('kind')!=kind:
+                errors.append('Заново выбери материал · '+(item or {}).get('name',kind))
+                return None
+            if key in checked:return item
+            checked.add(key)
+            try:
+                path=self.c.paths[key]
+                if self.c.register(path)['id']!=key:raise ValueError
+                with path.open('rb') as stream:
+                    if not stream.read(1):raise ValueError
+            except (OSError,ValueError,KeyError):
+                errors.append('Файл изменился или недоступен · '+item['name'])
+            if kind=='video' and key in ids and not item.get('audio'):
+                warnings.append('Нет звуковой дорожки · '+item['name'])
+            return item
+        if not ids:errors.append('Добавь хотя бы одну серию')
+        if len(ids)!=len(set(ids)):errors.append('Одна серия добавлена несколько раз')
+        for key in ids:
+            item=check(key,'video')
+            if item:seconds+=item['duration']
+        if project:
+            clips=project['clips']
+            layers=project['layers']
+            if set(project['order'])!=ROLES or len(project['order'])!=len(ROLES) or not ROLES.issubset(layers):
+                raise ValueError('Проверь слои пресета')
+            if not layers['main']['visible']:errors.append('В пресете скрыта основная дорожка')
+            if layers['main'].get('mute') or not layers['main'].get('volume',100):
+                warnings.append('Звук серий отключён. Проверь звук перед созданием субтитров.')
+            if list(dict.fromkeys(c['id'] for c in clips))!=ids:
+                errors.append('В монтаже пропущена серия или изменён порядок. Проверь склейки.')
+            seconds=0
+            for clip in clips:
+                item=self.info.get(clip['id'])
+                if not item or not (0<=clip['start']<clip['end']<=item['duration']+.001):
+                    errors.append('Проверь границы отрезков')
+                    continue
+                seconds+=clip['end']-clip['start']
+            for role,kind in [('loop','video'),('music','audio'),('bg','image')]:
+                layer=layers[role]
+                if not layer['visible'] or not layer.get('id'):continue
+                item=check(layer['id'],kind)
+                if role=='loop' and layer.get('ballOrder'):
+                    views=(item or {}).get('ballViews',[])
+                    if (not re.fullmatch('[0-9a-e]{7200}',layer['ballOrder']) or len(views)!=len(self.ball_files())
+                        or any(not f.is_file() or self.c.register(f)['id']!=k for f,k in zip(self.ball_files(),views))):
+                        errors.append('Встроенный луп недоступен. Сгенерируй заново или убери слой.')
+            for role in ('title','label'):
+                layer=layers[role]
+                if not layer['visible']:continue
+                font=layer['font']
+                if font not in ('Rubik','Inter','Montserrat','NotoSans','RobotoCondensed') or not (FONTS/font/(font+'.ttf')).is_file():
+                    errors.append('Недоступен шрифт '+font)
+                text=layer.get('text','')
+                for token in re.findall(r'[{]([^{}]+)[}]',text):
+                    if token not in ('episode','season','episode_title'):
+                        warnings.append('Неизвестный шаблон {'+token+'} останется в тексте')
+                    elif any(not str(clip.get('episodeTitle' if token=='episode_title' else token,'')).strip() for clip in clips):
+                        warnings.append('Не у всех серий заполнено поле {'+token+'}')
+        free=shutil.disk_usage(self.c.home).free/2**30
+        need=seconds*(.006 if project else .008)+2
+        if free<.25:errors.append('Недостаточно места даже для временных файлов')
+        elif free<need:warnings.append('Свободного места меньше расчётного запаса. Освободи место перед долгим монтажом.')
+        return dict(errors=list(dict.fromkeys(errors)),warnings=list(dict.fromkeys(warnings)),
+                    free=round(free,1),need=round(need,1),seconds=seconds)
+
+    @staticmethod
+    def part_digest(path):
+        digest=hashlib.sha256()
+        with path.open('rb') as stream:
+            for block in iter(lambda:stream.read(1024*1024),b''):
+                digest.update(block)
+        return digest.hexdigest()
+
+    def valid_part(self,path,duration):
+        try:
+            stamp=json.loads(path.with_suffix('.json').read_text('utf8'))
+            return (stamp['duration']==duration and path.stat().st_size==stamp['size']>0
+                    and self.part_digest(path)==stamp['digest'])
+        except (KeyError,OSError,ValueError,TypeError):
+            return False
+
     def render(self,project,owner):
         if set(project['order'])!=ROLES or len(project['order'])!=len(ROLES):
             raise ValueError('Проверь слои')
@@ -390,11 +510,18 @@ class Montage:
                     name=f'{"gpu" if gpu else "cpu"}-{i:05d}.mov'
                     self.c.status=f'Монтаж · {i+1}/{len(chunks)} · {"NVIDIA" if gpu else "CPU"}'
                     dst=work/name
-                    if not dst.exists():
+                    if owner.cancel_event.is_set():raise InterruptedError('Монтаж остановлен')
+                    if self.valid_part(dst,duration):
+                        self.c.progress=int((start+duration)/total*96)
+                        self.c.log(f'Восстановлен готовый блок монтажа · {i+1}/{len(chunks)}')
+                    else:
                         tmp=work/'render.tmp.mov'
                         try:
                             self.process(owner,self.part(project,clip,start,duration,total,gpu)+[str(tmp)],start/total*96,duration/total*96,duration)
+                            sync_file(tmp)
+                            stamp=dict(duration=duration,size=tmp.stat().st_size,digest=self.part_digest(tmp))
                             tmp.replace(dst)
+                            write_checkpoint(dst.with_suffix('.json'),stamp)
                         finally:
                             tmp.unlink(missing_ok=True)
                     files.append(f"file '{name}'\nduration {duration:.8f}\n")

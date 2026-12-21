@@ -20,7 +20,7 @@ function flowPage(step,body,actions){
  drawer.scrollTop=0
 }
 function flowSave(){
- clearTimeout(flowTimer)
+ clearTimeout(flowTimer);flowTimer=null
  const state=structuredClone(flow)
  flowSaving=flowSaving.catch(()=>{}).then(()=>api('flowSave',{state}))
  return flowSaving
@@ -41,14 +41,16 @@ async function flowCheckpoint(step,signal){
 function flowNew(){
  clearTimeout(flowTimer)
  const files=S.library.filter(f=>!S.exports.some(v=>v.id===f.id))
- flow={step:0,rows:files.map(f=>({...f,spans:{}})),project:mxTemplate(),localOnly:false}
+ flow={projectId:crypto.randomUUID().replaceAll('-',''),step:0,rows:files.map(f=>({...f,spans:{}})),project:mxTemplate(),localOnly:false}
  flowIndex=0
- flowOrder()
+ flowOrder(!!flow.rows.length)
 }
 function flowIcon(act,icon,title,i){
  return b(act,icon,'','flat',i).replace('<button','<button title="'+title+'"')
 }
-function flowOrder(){
+function flowOrder(changed=false){
+ flow.step=0
+ if(changed)flowSave().catch(error)
  const sourceList=S.library.filter(f=>!flow.rows.some(v=>v.id===f.id))
  const head=`<div class="bar"><h3>Порядок серий</h3><div class="actions">
   ${b('flowPick','plus','Видео')+b('flowFolder','folder','Папка')}</div></div>`
@@ -59,25 +61,48 @@ function flowOrder(){
  </div>`).join('')
  const library=sourceList.length?`<details><summary>Добавить из медиатеки</summary>
   ${sourceList.map(f=>b('flowAdd','plus',f.name,'flat',f.id)).join('')}</details>`:''
- flowPage(0,`<div class="flowOrder stack">${head}<div class="pcBox" id="pcEstimate">Оцениваем длительность…</div>${rows||empty('film','Выбери серии')}${library}
+ flowPage(0,`<div class="flowOrder stack">${head}<div class="pcBox" id="pcEstimate">Оцениваем длительность…</div><small id="flowCheck"></small>${rows||empty('film','Выбери серии')}${library}
+ ${field('Название аниме для поиска заставок · необязательно','flowAnime',flow.animeTitle||'')}
+ ${field('Номер первой серии в каталоге · если номера в именах другие','flowFirstEpisode',flow.firstEpisode||'','number')}
+ <small>Подойдут «Черный клевер» и Black Clover. Если номера есть в именах, поле первой серии можно оставить пустым.</small>
  ${check('flowLocal','Только локальный поиск',flow.localOnly)}
  <small>JetVideo удалит подтверждённые опенинги и эндинги. Спорные фрагменты и повторы можно проверить на следующем шаге.</small></div>`,
  `<span class="spacer"></span>${b('flowScan','scan-search','Найти и вырезать','primary')}`)
  pcEstimate()
- $('#flowLocal').onchange=e=>{flow.localOnly=e.target.checked}
+ $('#flowAnime').maxLength=150
+ $('#flowAnime').oninput=e=>{flow.animeTitle=e.target.value;flowChanged()}
+ $('#flowFirstEpisode').min='1'
+ $('#flowFirstEpisode').oninput=e=>{flow.firstEpisode=e.target.value;flowChanged()}
+ $('#flowLocal').onchange=e=>{flow.localOnly=e.target.checked;flowChanged()}
+}
+async function flowCheck(ids,project){
+ const result=await job('flowPreflight',{ids,project})
+ const summary='Свободно '+result.free+' ГиБ · рекомендуемый запас '+result.need+' ГиБ'
+ const place=$('#flowCheck')
+ if(place)place.textContent=summary
+ if(result.errors.length)throw Error('Проверка автомонтажа · '+result.errors.join(' • '))
+ if(result.warnings.length&&!confirm([summary,...result.warnings,'Продолжить с этими настройками?'].join('\n')))return false
+ return true
 }
 async function flowScan(onlySelected){
  if(!flow.rows.length)throw Error('Добавь серии')
- if(!onlySelected){
-  delete flow.sample
-  delete flow.mounted
-  delete flow.burned
-  await flowCheckpoint(0)
- }
  const ids=flow.rows.map(row=>row.id)
- const items=await api('mxMedia',{ids})
+ const items=await job('mxMedia',{ids})
  if(items.length!==ids.length)throw Error('Обнови список исходных файлов')
- const found=await job('analyze',{ids,ordered:true,localOnly:flow.localOnly,neighbours:ids.length===1||onlySelected})
+ const animeTitle=(flow.animeTitle||'').trim()
+ const episodeNumbers=flow.rows.map((row,i)=>{
+  if(row.manualEpisode)return Number(row.episode)
+  if(flow.firstEpisode)return Number(flow.firstEpisode)+i
+  const number=row.name.match(/(?:s\d+[ ._-]*e|\be(?:p(?:isode)?)?[ ._-]*|\s+-\s+)(\d{1,4})(?!\d)/i)
+  const numericName=row.name.match(/^(\d{1,4})\.[^.]+$/)
+  return Number(number?.[1]||numericName?.[1]||i+1)
+ })
+ if(episodeNumbers.some(n=>!Number.isInteger(n)||n<1||n>9999))throw Error('Проверь номер первой серии')
+ const manual=flow.rows.some((r,i)=>r.manualCuts&&(!onlySelected||i===flowIndex))
+ if(manual&&!confirm('Заменить границы, заданные вручную, результатами нового поиска?'))return
+ if(!await flowCheck(ids))return
+ if(!onlySelected)await flowCheckpoint(0)
+ const found=await job('analyze',{ids,ordered:true,localOnly:flow.localOnly,neighbours:ids.length===1||onlySelected,animeTitle,episodeNumbers})
  const rows=flow.rows.map((row,i)=>{
   if(onlySelected&&i!==flowIndex)return row
   const analysis=found.find(item=>item.id===row.id)
@@ -85,7 +110,8 @@ async function flowScan(onlySelected){
   if(spans.recap)spans.recap.checked=false
   const parsed=row.name.match(/s(\d+)[ ._-]*e(\d+)/i)
   return {...items[i],spans,notice:analysis?.notice??'Поиск не дал результата. Проверь исходник и укажи границы.',
-    episode:row.episode||String(parsed?Number(parsed[2]):i+1),season:row.season||String(parsed?Number(parsed[1]):1)}
+    episodeTitle:row.episodeTitle||'',
+    manualEpisode:!!row.manualEpisode,episode:String(episodeNumbers[i]),season:row.season||String(parsed?Number(parsed[1]):1)}
  })
  if(!onlySelected)flowIndex=0
  flow.rows=rows
@@ -142,14 +168,15 @@ function flowReview(edit=false){
  }else{
   controls=flow.rows.map((r,i)=>{
    const summary=flowIntervals(r).map(([key])=>labels[key]).join(' · ')
+   const suggested=Object.entries(r.spans).filter(([,span])=>!span.checked).map(([key])=>labels[key]).join(' · ')
    return `<button class="flowStatus ${i===flowIndex?'active':''}" data-act="flowChoose" data-key="${i}">
     ${ic(r.review&&summary?'circle-check':'circle-alert')}<span class="clip">${esc(r.name)}
-    <small>${r.review?summary||'Без вырезки':'Требует проверки'}</small></span></button>`
+    <small>${esc(r.review?[summary,suggested?'Проверь: '+suggested:''].filter(Boolean).join(' · ')||'Без вырезки':'Требует проверки')}</small></span></button>`
   }).join('')
  }
  const right=`<div class="stack flowSide">${tabs}${row.notice?'<small class="warn">'+esc(row.notice)+'</small>':''}${controls}</div>`
  const actions=edit?
-  b('flowCancelEdit','arrow-left','Назад')+b('flowAgain','refresh-cw','Повторить поиск')+'<span class="spacer"></span>'+b('flowApply','scissors','Применить границы','primary'):
+  (flow.rows.some(r=>!r.review)?b('flowRebuild','history','Завершить по сохранённым границам'):'')+b('flowCancelEdit','arrow-left','Назад')+b('flowAgain','refresh-cw','Повторить поиск')+'<span class="spacer"></span>'+b('flowApply','scissors','Применить границы','primary'):
   b('flowOrder','arrow-left','Порядок')+b('flowEdit','scissors','Изменить вырезку')+b('flowAgain','refresh-cw','Проверить заново')+
   '<span class="spacer"></span>'+b('flowStyle','arrow-right','Продолжить','primary')
  flowPage(1,`<div class="flowGrid">${left}${right}</div>`,actions)
@@ -177,13 +204,16 @@ function flowBounds(){
 
 function flowProject(sample){
  const project=structuredClone(flow.project)
+ if(project.mode!=='custom'&&(!project.layers.loop.id||!project.layers.loop.visible)){
+  Object.assign(project.layers.main,{x:0,y:192,w:1080,h:1550,fit:true})
+ }
  project.clips=[]
  let remaining=sample?10:Infinity
  for(const row of flow.rows){
   for(const span of row.kept){
    const end=Math.min(row.duration,span.end,span.start+remaining)
    if(end-span.start<.016)continue
-   project.clips.push({id:row.id,start:span.start,end,season:row.season,episode:row.episode})
+   project.clips.push({id:row.id,start:span.start,end,season:row.season,episode:row.episode,episodeTitle:row.episodeTitle?.trim()||''})
    remaining-=end-span.start
   }
  }
@@ -206,21 +236,23 @@ function flowInvalidate(){
 function flowStyle(){
  const project=flow.project,l=project.layers
  const file=(role,title)=>`<div class="row flowFile">
-  <span class="clip"><small>${title}</small>${esc(flow[role]||'Выбрать файл')}</span>
+  <span class="clip"><small>${title} · необязательно</small>${esc(flow[role]||'Без файла')}</span>
   ${role==='loop'?b('flowBalls','shuffle',l.loop.ballOrder?'Перемешать':'Сгенерировать','pine'):''}
   ${b('flowFile','folder-open','','',role)}
   ${l[role].id?b('flowClear','x','','flat',role):''}</div>`
  const text=(key,title)=>`<label>${title}<textarea rows="2" maxlength="400" id="flow_${key}">${esc(l[key].text)}</textarea></label>`
  const right=choose('Пресет','flowPreset',[['duo','Серия + луп'],['wide','Крупная серия'],['custom','Мой пресет']],project.mode)+
   file('bg','Фон')+file('loop','Луп · без звука')+text('title','Верхний текст')+text('label','Нижний текст · {season} и {episode}')+
-  '<h3>Нумерация</h3>'+flow.rows.map((row,i)=>`<div class="row flowNumbers">
+  '<h3>Названия и нумерация</h3><small>Название серии заменит верхний текст. Чтобы вставить его в шаблон сверху или снизу, используй {episode_title}.</small>'+
+  flow.rows.map((row,i)=>`<div class="flowChapter"><div class="row flowNumbers">
     <span class="clip" title="${esc(row.name)}">${esc(row.name)}</span>
-    ${field('Сезон','fs'+i,row.season)+field('Серия','fe'+i,row.episode)}</div>`).join('')
+    ${field('Сезон','fs'+i,row.season)+field('Серия','fe'+i,row.episode)}</div>
+    <label>Название серии<input id="ft${i}" maxlength="200" placeholder="Оставить общий текст" value="${esc(row.episodeTitle)}"></label></div>`).join('')
  const sample=flow.sample?flowPlayer(flow.sample.id):empty('clapperboard','Проверь первые 10 секунд','Выбери файлы и создай пробу перед монтажом')
  const duration=flow.rows.reduce((total,r)=>total+r.kept.reduce((sum,i)=>sum+i.end-i.start,0),0)
  flowPage(2,`<div class="flowGrid">
   <div class="stack flowPreview"><div id="flowSample">${sample}</div>
-  <div class="bar"><small>${flow.rows.length} сер. · ${stamp(duration)} · 1080 × 1920 · 60 fps</small>${b('flowSample','play','Создать пробу')}</div><div class="pcBox" id="pcEstimate">Оцениваем длительность…</div></div>
+  <div class="bar"><small>${flow.rows.length} сер. · ${stamp(duration)} · 1080 × 1920 · 60 fps</small>${b('flowSample','play','Создать пробу')}</div><div class="pcBox" id="pcEstimate">Оцениваем длительность…</div><small id="flowCheck"></small></div>
   <div class="stack flowSide">${right}</div></div>`,
   b('flowBackReview','arrow-left','Склейки')+'<span class="spacer"></span>'+b('flowRender','clapperboard','Смонтировать','primary'))
  pcEstimate(duration)
@@ -233,8 +265,9 @@ function flowStyle(){
   }
  }
  flow.rows.forEach((row,i)=>{
+  $('#ft'+i).oninput=e=>{row.episodeTitle=e.target.value;flowInvalidate()}
   for(const [prefix,key] of [['fs','season'],['fe','episode']]){
-   $('#'+prefix+i).oninput=e=>{row[key]=e.target.value.slice(0,40);flowInvalidate()}
+   $('#'+prefix+i).oninput=e=>{row[key]=e.target.value.slice(0,40);if(key==='episode')row.manualEpisode=!!row.episode;flowInvalidate()}
   }
  })
  $('#flowPreset').onchange=async e=>{
@@ -263,13 +296,14 @@ async function flowRender(sample){
  const project=flowProject(sample)
  if(!sample&&!flow.sample)throw Error('Сначала создай пробу')
  if(!project.layers.main.visible)throw Error('В пресете скрыта основная дорожка')
- if(!project.layers.bg.id||!project.layers.loop.id)throw Error('Выбери фон и добавь луп из файла или сгенерируй его')
+ if(!await flowCheck(flow.rows.map(r=>r.id),flowProject(false)))return
  await flowSave()
  const now=performance.now()
  const result=await job('renderMontage',{project})
  if(sample){
   result.pcSpeed=Math.min(10,flow.rows.reduce((sum,r)=>sum+r.kept.reduce((t,i)=>t+i.end-i.start,0),0))*1000/Math.max(1,performance.now()-now)
   flow.sample=result
+  await flowSave()
   flowStyle()
   $('#flowPlayer').play().catch(()=>{})
   return
@@ -285,7 +319,7 @@ function flowResult(){
  const left=done?b('flowSub','arrow-left','Изменить субтитры'):b('flowSettings','arrow-left','Изменить монтаж')
  flowPage(done?4:3,`<div class="flowResult stack">${flowPlayer(output.id)}
   <div class="bar"><strong>${esc(output.name)}</strong><small>${size(output.size)}</small></div></div>`,
-  left+'<span class="spacer"></span>'+(done?b('flowExport','download','Экспорт и нарезка','primary'):b('flowSub','arrow-right','Продолжить к субтитрам','primary')))
+  left+'<span class="spacer"></span>'+(done?'':b('flowSkipSub','scissors','Без субтитров'))+(done?b('flowExport','download','Экспорт и нарезка','primary'):b('flowSub','arrow-right','Продолжить к субтитрам','primary')))
 }
 async function flowSub(){
  await flowCheckpoint(4)
@@ -318,22 +352,32 @@ function flowSplit(){
   <small>Полное видео сохранено в JetVideo Data/Экспорт. Последний короткий фрагмент тоже попадёт в выбранную папку. Для точной длины отключи быструю нарезку.</small>
   <div class="row flowFile"><span class="clip" id="flowDestination">${esc(flow.destination||'Папка для частей')}</span>
   ${b('flowDestination','folder','Выбрать папку')}</div></div>`,
-  b('flowSubBack','arrow-left','Проверить видео')+'<span class="spacer"></span>'+b('flowSplit','scissors','Нарезать','primary'))
+  (flow.onlyResult?b('flowResultPreview','arrow-left','Проверить видео'):b('flowSubBack','arrow-left','Проверить видео'))+'<span class="spacer"></span>'+b('flowSplit','scissors','Нарезать','primary'))
 }
 function flowDone(){
  flowPage(5,empty('circle-check','Нарезка завершена','Готово частей · '+flow.count)+'<p class="flowPath">'+esc(flow.destination)+'</p>',
   b('flowNew','plus','Новый проект')+'<span class="spacer"></span>'+b('flowShow','folder-open','Открыть папку','primary'))
 }
-async function flowResume(){
+function resultPreview(){
+ flowPage(5,flowPlayer(flow.burned.id)+'<p>'+esc(flow.burned.name)+'</p><small>Проверь, есть ли нужные субтитры. Доступен последний найденный экспорт.</small>',
+  b('flowOpen','arrow-left','Проекты')+'<span class="spacer"></span>'+b('flowResultCut','scissors','К нарезке','primary'))
+}
+async function flowResume(key){
+ if(flowTimer)await flowSave()
  await flowSaving.catch(()=>{})
- const saved=await api('flowLoad')
+ let saved
+ try{saved=await api('flowLoad',{key})}
+ catch(e){
+  if(!key)throw e
+  return modal('Восстановление проекта','<p>'+esc(e.message)+'</p><small>Исходный проект сохранится. Можно открыть готовый экспорт или выбрать файлы заново для отдельной копии проекта.</small>'+b('flowRecover','film','Открыть готовое видео','primary',key)+b('flowRelink','folder','Выбрать исходники заново','',key))
+ }
  if(!saved)throw Error('Сохранённого проекта нет')
  flow=saved.state
+ if(saved.backup)toast('Автомонтаж восстановлен из предыдущей копии')
  flowIndex=0
  S=await api('state')
- delete flow.sample
  if(flow.step===0)return flowOrder()
- if(flow.step===1)return flowReview()
+ if(flow.step===1){flowIndex=Math.max(0,flow.rows.findIndex(r=>!r.review));flowReview();return}
  if(flow.step===2)return flowStyle()
  if(flow.step===4)return flowSub()
  if(flow.step===6){delete flow.destination;return flowSplit()}
@@ -350,21 +394,50 @@ async function flowAction(a,k){
   if(player){player.pause();player.ontimeupdate=null}
   if($('#problem'))$('#problem').textContent=''
   switch(a){
+  case 'flowRebuild':
+   if(confirm('Использовать последние сохранённые границы? Несохранённые изменения полей будут пропущены.'))return await flowApply()
+   return
   case 'flowOpen':{
    $('#player')?.pause()
+   if(flowTimer)await flowSave()
    await flowSaving.catch(()=>{})
    S=await api('state')
    drawer.addEventListener('close',()=>{
     if(page==='editor'&&!drawer.open)refresh('editor').catch(error)
    },{once:true})
    if(S.autoDraft){
-    return modal('Автомонтаж',b('flowResume','history','Продолжить сохранённый проект','primary')+b('flowNew','plus','Начать из медиатеки')+'<small>Поиск заставок в новом проекте заменит последний черновик автомонтажа.</small>')
+    const projects=await api('flowProjects')
+    return modal('Автомонтаж',b('flowNew','plus','Начать из медиатеки','primary')+
+     '<h3>Сохранённые проекты</h3>'+projects.map(p=>b('flowResume','history',p.date+' · '+p.name+' · '+p.count+' сер. · '+(p.step===7?'Готово':flowSteps[Math.min(5,p.step)]),'flowStatus',p.key)).join(''))
    }
    return flowNew()
   }
-  case 'flowResume':return await flowResume()
+  case 'flowRelink':{
+   const missing=await api('flowRelink',{key:k})
+   const replacements={}
+   for(const file of missing){
+    if(!confirm('Укажи новое расположение файла «'+file.name+'». Выбери одно видео.'))return
+    const ids=await api('flowPick')
+    if(!ids.length)return
+    if(ids.length!==1)throw Error('Для каждой серии выбери только один файл.')
+    replacements[file.id]=ids[0]
+   }
+   const library=(await api('state')).library
+   const summary=missing.map(f=>f.name+' → '+library.find(v=>v.id===replacements[f.id])?.name).join('\n')
+   if(!confirm(summary+'\nСоздать отдельный проект с прежним порядком и оформлением? Границы нужно проверить заново. Недоступные фон, луп и музыка будут сняты.'))return
+   const key=await api('flowRelink',{key:k,replacements})
+   return await flowResume(key)
+  }
+  case 'flowRecover':{
+   const item=await api('flowRecover',{key:k})
+   flow={projectId:crypto.randomUUID().replaceAll('-',''),step:6,onlyResult:true,animeTitle:item.name,rows:[],project:mxTemplate(),burned:item,mounted:item}
+   return resultPreview()
+  }
+  case 'flowResultPreview':return resultPreview()
+  case 'flowResultCut':await flowSave();return flowSplit()
+  case 'flowResume':return await flowResume(k)
   case 'flowNew':return flowNew()
-  case 'flowOrder':flowIndex=0;flowOrder();return
+  case 'flowOrder':flowIndex=0;flowOrder(true);return
   case 'flowPick':case 'flowFolder':case 'flowDropped':{
    const ids=a==='flowDropped'?k:await api(a==='flowPick'?'flowPick':'flowFolderPick')
    S=await api('state')
@@ -372,15 +445,15 @@ async function flowAction(a,k){
     const file=S.library.find(f=>f.id===id)
     if(file&&!flow.rows.some(r=>r.id===id))flow.rows.push({...file,spans:{}})
    }
-   return flowOrder()
+   return flowOrder(true)
   }
-  case 'flowAdd':flow.rows.push({...S.library.find(f=>f.id===k),spans:{}});return flowOrder()
+  case 'flowAdd':flow.rows.push({...S.library.find(f=>f.id===k),spans:{}});return flowOrder(true)
   case 'flowUp':case 'flowDown':{
    const other=+k+(a==='flowUp'?-1:1)
    if(flow.rows[other])[flow.rows[k],flow.rows[other]]=[flow.rows[other],flow.rows[k]]
-   return flowOrder()
+   return flowOrder(true)
   }
-  case 'flowDelete':flow.rows.splice(+k,1);return flowOrder()
+  case 'flowDelete':flow.rows.splice(+k,1);return flowOrder(true)
   case 'flowScan':return await flowScan(false)
   case 'flowAgain':return await flowScan(true)
   case 'flowSeek':player.currentTime=+k;return await player.play()
@@ -403,6 +476,7 @@ async function flowAction(a,k){
     if(!(s.start>=end&&s.end>s.start&&s.end<=row.duration+.05))throw Error('Границы выходят за пределы видео или пересекаются')
     end=s.end
    }
+   row.manualCuts=true
    row.spans=spans
    row.notice=''
    delete flow.mounted
@@ -452,15 +526,18 @@ async function flowAction(a,k){
    v.pause()
    const cues=await job('speech',{id:subtitles.id,model:val('model'),device:val('device'),language:val('language')})
    if(!cues.length)throw Error('Речь не найдена. Проверь язык или импортируй SRT.')
-   subtitles.cues=cues
-   listCues()
-   await persist(true)
+   if(subtitles.cues.length)await changeCues(subtitles,cues)
+   else{subtitles.cues=cues;listCues();await persist(true)}
    return await editorAction('fxBurn')
   }
+  case 'flowSkipSub':
+   flow.burned=flow.mounted
+   await flowCheckpoint(6,'split')
+   return flowSplit()
   case 'flowExport':
    await flowCheckpoint(6,'split')
    return flowSplit()
-  case 'flowSubBack':await flowCheckpoint(5);return flowResult()
+  case 'flowSubBack':await flowCheckpoint(flow.burned.id===flow.mounted.id?3:5);return flowResult()
   case 'flowDestination':{
    const path=await api('pickPath')
    if(path){flow.destination=path;$('#flowDestination').textContent=path}
@@ -478,7 +555,7 @@ async function flowAction(a,k){
    S=await api('state')
    return flowDone()
   }
-  case 'flowShow':return await api('flowFolder',{target:flow.destination})
+  case 'flowShow':return await api('flowFolder',{target:flow.destination,key:flow.projectId})
   }
  }catch(e){
   if(['flowScan','flowAgain','flowRender','flowTranscribe','flowSplit'].includes(a))await flowNotify('error')

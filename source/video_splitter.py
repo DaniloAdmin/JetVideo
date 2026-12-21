@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from i18n import tr
 import csv
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
@@ -94,6 +94,19 @@ def segments_for(source: str, info: MediaInfo, seconds: float, start_part: int,
         part = start_part + len(result)
         result.append(Segment(source, start, duration, part, output_name(template, part, source)))
     return result
+
+
+def moment_segments(source, duration, ranges, start_part, template):
+    if not 1 <= len(ranges) <= 24 or start_part < 1:
+        raise ValueError('Отметь моменты и проверь начальный номер.')
+    segments = []
+    for row in ranges:
+        start, end = float(row['start']), float(row['end'])
+        if not 0 <= start < end <= duration + .001 or end - start < .5:
+            raise ValueError('Проверь начало и конец момента. Минимальная длина — 0,5 с.')
+        part = start_part + len(segments)
+        segments.append(Segment(source, start, end-start, part, output_name(template, part, source)))
+    return segments
 
 
 def available_path(folder: Path, name: str) -> Path:
@@ -263,6 +276,24 @@ def _save_part(owner, recovery, key, clip, output, name):
     owner.events.put(('log', tr('Готово: ') + target.name))
 
 
+@contextmanager
+def _segment_workspace(output, recovery):
+    parent = recovery.scratch if recovery else output
+    # Windows moves retain the source ACL. mkdtemp's private ACL can prevent
+    # packaged players from reading finished clips in the export folder.
+    if os.name == 'nt':
+        directory = parent / ('.jojo-segments-' + uuid.uuid4().hex)
+        directory.mkdir()
+    else:
+        directory = Path(tempfile.mkdtemp(prefix='.jojo-segments-', dir=parent))
+    try:
+        yield directory
+    finally:
+        # Recovery needs the staged file if checkpoint publication failed.
+        if not recovery:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
 def _run_fast_split(owner, opt, seconds, number, output, cancel, recovery=None):
     successful = failed = 0
     template = opt.get('name_template', tr('часть {part}'))
@@ -291,10 +322,7 @@ def _run_fast_split(owner, opt, seconds, number, output, cancel, recovery=None):
             if cancel.is_set():
                 break
             owner.events.put(('log', tr('{0}: нарезка по ключевым кадрам без перекодирования.').format(Path(source).name)))
-            staging_area = (nullcontext(tempfile.mkdtemp(prefix='.jojo-segments-', dir=recovery.scratch)) if recovery
-                            else tempfile.TemporaryDirectory(prefix='.jojo-segments-', dir=output))
-            with staging_area as directory:
-                staging = Path(directory)
+            with _segment_workspace(output, recovery) as staging:
                 handled = 0
                 start_number = number
 
@@ -360,16 +388,36 @@ def run_split(owner, opt: dict, recovery_path=None, *, resume=False):
                     recovery = SplitRecovery.load(recovery_path)
                     opt = {**recovery.options, **{key: opt[key] for key in ('ffmpeg', 'ffprobe') if key in opt}}
                 else:
+                    validate_options(opt)
+                    if not opt.get('videos'):
+                        raise ValueError(tr('Выбери видео'))
+                    for source in opt['videos']:
+                        if not Path(source).is_file():
+                            raise FileNotFoundError(source)
+                    Path(opt['output']).mkdir(parents=True,exist_ok=True)
+                    previous = None
                     if recovery_path.exists():
                         try:
-                            SplitRecovery.load(recovery_path).finish()
+                            previous = SplitRecovery.load(recovery_path)
                         except SplitCheckpointError:
-                            recovery_path.unlink()
-                    recovery = SplitRecovery.create(recovery_path, opt)
+                            pass
+                        for source in opt['videos']:
+                            probe_media(opt['ffprobe'],source)
+                    pending = recovery_path.with_name('.cut-'+uuid.uuid4().hex+'.json')
+                    recovery = SplitRecovery.create(pending, opt)
+                    try:
+                        recovery.prepare()
+                        pending.replace(recovery_path)
+                    except Exception:
+                        recovery.finish()
+                        raise
+                    recovery.path = recovery_path
+                    if previous:
+                        previous.discard_scratch()
                     opt = recovery.options
-                Path(opt['output']).mkdir(parents=True, exist_ok=True)
-                recovery.prepare()
                 if resume:
+                    Path(opt['output']).mkdir(parents=True, exist_ok=True)
+                    recovery.prepare()
                     owner.events.put(('log', tr('Продолжаю незавершённую нарезку.')))
             _run_split(owner, opt, recovery)
     except Exception as exc:
@@ -396,8 +444,11 @@ def _run_split(owner, opt: dict, recovery):
             owner.events.put(('status', tr('Читаю длительность: ') + Path(source).name))
             try:
                 info = probe_media(opt['ffprobe'], source)
-                planned = segments_for(source, info, seconds, number,
-                                       name_template, opt.get('keep_tail', True))
+                if 'moments' in opt:
+                    planned = moment_segments(source, info.duration, opt['moments'], number, name_template)
+                else:
+                    planned = segments_for(source, info, seconds, number,
+                                           name_template, opt.get('keep_tail', True))
                 jobs.extend((job, info) for job in planned)
                 number += len(planned)
                 owner.events.put(('log', tr('{0}: частей {1}, длина исходника {2:.3f} с.').format(Path(source).name, len(planned), info.duration)))
