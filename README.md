@@ -2,9 +2,19 @@
 
 [English](README.md) · [Українська](README.uk.md) · [Русский](README.ru.md)
 
-Edit episodes and films into vertical clips, add local Whisper subtitles and schedule TikTok posts with Buffer, Post for Me or Zernio.
+Turn longer videos into vertical clips on Windows. Apply a banner to a batch, add offline Whisper captions and schedule TikTok posts with Buffer, Post for Me or Zernio.
 
-**[Download Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/JetVideo-Setup.exe)** · [Portable ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/JetVideo-Next-2.1.0-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.0/SHA256SUMS.txt)
+**[Download Setup · Windows x64](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.1/JetVideo-Setup.exe)** · [Portable ZIP](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.1/JetVideo-Next-2.1.1-Windows-x64.zip) · [SHA-256](https://github.com/DaniloAdmin/JetVideo/releases/download/v2.1.1/SHA256SUMS.txt)
+
+## New in 2.1.1
+
+- **Video banner audio.** In «Нарезка» → «Баннеры», choose «Поверх видео» and enable banner audio. Set the banner volume from 1% to 150%. Keep, lower or mute the original sound during the insert. JetVideo restores the original level afterwards.
+- **Listen before export.** «Послушать» previews one banner with the first audio track for up to 12 seconds. The banner duration defaults to the video file's length.
+- **Multiple tracks.** Overlay exports keep separate audio tracks. Overlapping inserts reduce the original sound only once. Images and videos without an audio track leave the original volume unchanged.
+
+**Already have finished clips?** For one file use «На весь ролик». For a batch, click «Применить к нарезке», set the part length longer than the longest clip, then click «Выбрать несколько». JetVideo processes the selected files in order. Choose a banner start time within each clip.
+
+**Updating from 2.1.0 or 2.0.1.** Click the version in the footer, download the update, save work, stop WATCH and confirm the restart. Profiles, models and settings are preserved. From 2.0.0, use Setup.
 
 ## New in 2.1.0
 
@@ -14,8 +24,6 @@ Edit episodes and films into vertical clips, add local Whisper subtitles and sch
 - Find highlights locally, review film credits and inserts, and refine scene boundaries before splitting. Film suggestions can span up to five minutes.
 - Search anime by title, label individual episodes and use optional backgrounds, loops and subtitles. Check settings before rendering.
 - Recover interrupted work, undo and redo edits, and select the latest split results separately. Updated diagnostics, help and per-account own-brand disclosure for Buffer.
-
-**Updating from 2.0.1.** Click the version in the footer, download the update, save work, stop WATCH and confirm the restart. Profiles, models and settings are preserved. From 2.0.0, use Setup.
 
 ## New in 2.0.1
 

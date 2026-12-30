@@ -40,6 +40,17 @@ dialog:has(.task) .workbench,dialog:has(.task)>.bar button{pointer-events:none;o
 dialog:has(.workbench)>.stack{gap:0}
 dialog:has(.workbench) #problem:empty{display:none}
 .workbench input[type=range]{padding:0;accent-color:var(--vio)}
+#bannerMix{display:grid;gap:10px;border-block:1px solid var(--line);padding:10px 0}
+#bannerMix[hidden],#bannerMix [hidden]{display:none}
+.workbench:has(#bannerMix[hidden]) [data-act=fxListenBanner]{display:none}
+#bannerMix .bannerLevel{display:grid;grid-template-columns:auto minmax(66px,1fr) 4ch;gap:12px;align-items:center}
+#bannerMix output{text-align:right;color:var(--fg);font-variant-numeric:tabular-nums}
+#bannerMix input[type=range]{cursor:pointer;margin:0}
+.workbench .monitor:has(~ #bannerMix:not([hidden])){height:clamp(120px,calc(100vh - 494px),34vh)}
+@media(max-height:680px){
+ .workbench>div:has(#bannerMix){gap:6px}
+ #bannerMix{padding:6px 0;gap:6px}
+}
 .workbench .monitor:has(+.row #subSeek){height:32vh}
 @media(max-height:700px){dialog:has(.workbench){padding:14px 18px}dialog:has(.workbench)>.bar{margin-bottom:10px}.workbench .monitor:has(+.row #subSeek){height:36vh}}
 

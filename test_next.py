@@ -8,7 +8,8 @@ from app_info import resolve_subtitle_nvenc_ffmpeg
 
 
 def test_new_help():
-    for term, topic in [('автомонтаж','auto-edit'),('стык','joins-next'),('NVENC','gpu-next'),
+    for term, topic in [('баннер','banners'),('приглушение','banners'),('что нового','release-next'),
+                        ('автомонтаж','auto-edit'),('стык','joins-next'),('NVENC','gpu-next'),
                         ('новый выпуск','new-series'),('установка','install-next'),
                         ('обновление','updates-next'),('обложка','covers'),
                         ('очистка R2','r2-clean'),('добавить Buffer','multi-next'),

@@ -38,6 +38,7 @@ class MediaInfo:
     video_duration: float | None = None
     cuda_decode_candidate: bool = False
     can_copy_aac: bool = False
+    audio_tracks: int = 0
 
 
 def run_capture(args: list[str]) -> subprocess.CompletedProcess:
@@ -110,7 +111,8 @@ def probe_media(ffprobe: str, path: str) -> MediaInfo:
                         and audio.get('codec_name') == 'aac' and audio.get('profile') == 'LC'
                         and audio.get('start_time') == container.get('start_time') == '0.000000')
     return MediaInfo(duration, width, height, fps, audio is not None, codec, can_remux_mp4,
-                     video_offset, video_duration, cuda_decode_candidate, can_copy_aac)
+                     video_offset, video_duration, cuda_decode_candidate, can_copy_aac,
+                     sum(s.get('codec_type') == 'audio' for s in streams))
 
 
 def parse_time(value: str) -> float:

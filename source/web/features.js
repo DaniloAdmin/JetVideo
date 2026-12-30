@@ -1,5 +1,5 @@
 'use strict'
-let banners={mode:'overlay',audio:false,inserts:[]}
+let banners={mode:'overlay',audio:false,bannerVolume:100,originalVolume:20,duckVolume:20,inserts:[]}
 const check=(id,text,on=false,off=false)=>`<label class="row"><input type="checkbox" id="${id}" ${on?'checked':''} ${off?'disabled':''}>${esc(text)}</label>`
 const choose=(label,key,items,active)=>`<label>${esc(label)}<select id="${key}">${items.map(v=>{
  const [id,title]=Array.isArray(v)?v:[v,v]
@@ -459,21 +459,74 @@ async function seasonAction(a,k){
   return finish('Обработано серий · '+n)
  }
 }
-let layoutDraft
+let layoutDraft, bannerListen
+function stopBannerListen(){
+ const active=bannerListen
+ if(!active)return
+ bannerListen=null
+ active.context.close()
+ active.button.textContent='Послушать'
+}
+async function listenToBanner(index){
+ const button=$('[data-act=fxListenBanner][data-key="'+index+'"]')
+ if(bannerListen?.button===button)return stopBannerListen()
+ stopBannerListen()
+ $('#screen').pause()
+ const context=new AudioContext()
+ bannerListen={context,button}
+ button.textContent='Подготовка…'
+ try{
+  await context.resume()
+  const data=await api('previewBannerAudio',{...layoutDraft,id:clipId,inserts:[layoutDraft.inserts[index]]})
+  if(bannerListen?.context!==context)return
+  const buffer=await context.decodeAudioData(Uint8Array.from(atob(data),ch=>ch.charCodeAt(0)).buffer)
+  if(bannerListen?.context!==context)return
+  const node=context.createBufferSource()
+  node.buffer=buffer;node.connect(context.destination)
+  node.onended=()=>{if(bannerListen?.context===context)stopBannerListen()}
+  button.textContent='Остановить';node.start()
+ }catch(e){
+  if(bannerListen?.context!==context)return
+  stopBannerListen();throw e
+ }
+}
 function bannerPanel(){
  layoutDraft=structuredClone(banners)
- bench('Баннеры',preview(clipId)+`<small>Макет положения. Прозрачность фона и звук применяются при экспорте.</small>
+ const volume=(id,label,value,max)=>`<label class="bannerLevel"><span>${label}</span>
+ <input id="${id}" type="range" min="1" max="${max}" value="${value}">
+ <output for="${id}">${value}%</output></label>`
+ const mode=banners.originalVolume===0?'mute':banners.originalVolume===100?'keep':'duck'
+ bench('Баннеры',preview(clipId)+`<small>Макет положения. Синий фон убирается при экспорте.</small>
  ${choose('Режим','bmode',[['overlay','Поверх видео'],['freeze','Вставить на стоп-кадре']],banners.mode)+check('baudio','Включить звук баннера',banners.audio)}
+ <div id="bannerMix" hidden>
+ ${volume('bannerVolume','Громкость баннера',banners.bannerVolume,150)}
+ ${choose('Звук основного видео во время баннера','originalMode',[['duck','Приглушить'],['mute','Выключить'],['keep','Оставить как есть']],mode)}
+ ${volume('duckVolume','Оставить от исходного',banners.duckVolume,99)}
+ <small id="bannerMixHint"></small>
+ </div>
  <div class="actions">${b('fxApply','check','Применить к нарезке','primary')+b('fxWhole','video','На весь ролик')}</div>`,
  `<div class="bar"><h3>Вставки</h3>${b('fxPickBanner','plus','Изображение или видео')}</div><div id="bannerOptions" class="stack"></div>`)
+ const updateMix=()=>{
+  $('#bannerMix').hidden=!on('baudio')||val('bmode')!=='overlay'
+  $('#duckVolume').closest('label').hidden=val('originalMode')!=='duck'
+  $('#bannerMixHint').textContent=val('originalMode')==='keep'?'Обе дорожки звучат одновременно.':'После баннера громкость восстановится автоматически.'
+ }
+ for(const id of ['bmode','baudio','originalMode'])$('#'+id).onchange=updateMix
+ for(const input of all('#bannerMix input'))input.oninput=()=>{input.nextElementSibling.value=input.value+'%'}
+ drawer.addEventListener('close',stopBannerListen,{once:true})
+ $('#screen').onplay=stopBannerListen
+ $('#bannerMix').closest('.workbench').addEventListener('input',stopBannerListen)
+ updateMix()
  bannerList()
 }
 function bannerList(){
  const rows=layoutDraft.inserts,box=$('#bannerOptions')
  box.innerHTML=rows.map((r,i)=>`<section class="stack card pad" data-banner="${i}">
  <div class="bar"><strong class="clip">${esc(r.name)}</strong>${b('fxDropBanner','trash-2','','flat',i)}</div>
+ ${r.image||r.hasAudio===false?'<small>Без аудиодорожки. Звук ролика останется прежним при наложении.</small>':''}
  <div class="two">${Object.entries({time:'Секунда',duration:'Длина, сек',x:'Слева, %',y:'Сверху, %',width:'Ширина, %',height:'Высота, %',opacity:'Непрозрачность, %'}).map(([k,l])=>field(l,k+i,k==='opacity'?Math.round(100*r[k]):r[k],'number')).join('')}</div>
- ${check('blue'+i,'Убрать синий фон',r.blue)}</section>`).join('')||empty('layers','Нет вставок','Выбери PNG, JPG или видео.')
+ <div class="bar">${check('blue'+i,'Убрать синий фон',r.blue)}
+ ${r.hasAudio?b('fxListenBanner','','Послушать','',i):''}</div></section>`).join('')||empty('layers','Нет вставок','Выбери PNG, JPG или видео.')
  const show=i=>{
   const r=rows[i],overlay=$('#overlay')
   if(!r){overlay.replaceChildren();return}
@@ -492,14 +545,18 @@ function bannerList(){
 }
 async function bannerAction(a,k){
  const rows=layoutDraft.inserts
+ if(a!=='fxListenBanner')stopBannerListen()
  if(a==='fxPickBanner'){
   const r=await api('pickBanner')
-  if(r){rows.push({...r,time:1,duration:3,x:5,y:5,width:30,height:20,opacity:1,blue:false});bannerList()}
+  if(r){rows.push({...r,time:1,duration:r.mediaDuration||3,x:5,y:5,width:30,height:20,opacity:1,blue:false});bannerList()}
   return
  }
  if(a==='fxDropBanner'){rows.splice(+k,1);return bannerList()}
  if(rows.some(r=>r.time<0||r.duration<=0||r.width<=0||r.height<=0||r.x<0||r.y<0||r.x+r.width>100||r.y+r.height>100||r.opacity<0||r.opacity>1))throw Error('Проверь время, размер и положение баннера внутри кадра')
  layoutDraft.mode=val('bmode');layoutDraft.audio=on('baudio')
+ layoutDraft.bannerVolume=num('bannerVolume');layoutDraft.duckVolume=num('duckVolume')
+ layoutDraft.originalVolume=val('originalMode')==='keep'?100:val('originalMode')==='mute'?0:layoutDraft.duckVolume
+ if(a==='fxListenBanner')return listenToBanner(Number(k))
  if(a==='fxApply'){banners=layoutDraft;drawer.close();render('editor');return}
  if(!rows.length)throw Error('Добавь баннер')
  if(S.resume&&!confirm('Заменить прогресс незавершённой нарезки?'))return

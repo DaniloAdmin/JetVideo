@@ -1,5 +1,5 @@
 #define AppName "JetVideo Next"
-#define AppVersion "2.1.0"
+#define AppVersion "2.1.1"
 #define Publisher "JetPost"
 #define AppSite "https://go.jetvideo.workers.dev/"
 #ifndef ToolsDir

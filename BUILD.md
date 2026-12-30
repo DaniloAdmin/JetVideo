@@ -13,7 +13,7 @@ py -3.12 -m venv .venv
 ~~~
 
 2. Output files are JetVideo Next.exe and dist/JetVideo-Setup.exe. For a portable build keep the tools and third_party folders alongside the executable, license and notices. Never include JetVideo Data, test folders, secrets or local encoder paths.
-3. Run check_auto_edit.py, check_montage.py, check_features.py, check_season.py, check_watch.py and check_workspace.py with the virtual environment's Python from the repository root. Use only isolated test accounts and temporary directories.
+3. Run check_banner_audio.py, check_auto_edit.py, check_montage.py, check_features.py, check_season.py, check_watch.py and check_workspace.py with the virtual environment's Python from the repository root. Use only isolated test accounts and temporary directories.
 
 The runtime script copies the 15 bundled animations from loops/ and verifies the pinned v1.2.0 portable archive and extracts only the unchanged tools. It does not install the previous app. For an offline build copy the tools directory from the current portable release instead. Optional NVIDIA and Large v3 downloads are pinned in installer.iss. Source bundles for the bundled media tools and Python dependencies are in the [2.0.0 release](https://github.com/DaniloAdmin/JetVideo/releases/tag/v2.0.0).
 

@@ -371,7 +371,7 @@ class Core:
             self.review.set_enabled(bool(d['value']))
             return
         if cmd.startswith('mx'):return self.montage.simple(cmd,d)
-        if cmd in ('guide','draft','spell','tools'):return self.features.simple(cmd,d)
+        if cmd in ('guide','draft','spell','tools','previewBannerAudio'):return self.features.simple(cmd,d)
         if cmd=='diagnostics':return maintenance.report(self)
         if cmd=='storage':return maintenance.storage(self)
         if cmd=='cacheFolder':
